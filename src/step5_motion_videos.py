@@ -1,4 +1,4 @@
-"""Step 7: one video per stimulus, -30 s .. +30 s, with the moving pixels highlighted in red.
+"""Step 5: one video per stimulus, -30 s .. +30 s, with the moving pixels highlighted in red.
 
 The red pixels are exactly those counted in changed_px by step 4 (same settings in config.py):
   frames downscaled to 960x540 (SCALE) + 3x3 blur (BLUR), delta = I(t) - I(t - 2 s) (LAG),
@@ -8,8 +8,8 @@ So a pixel is red if it changed during the last 2 s (a movement stays red ~2 s).
 On each video: ROI rectangles, time relative to the stimulus, changed_px of each ROI,
 and a "STIMULUS" banner while the LED is on. Videos play in real time (video frame rate).
 
-    python src/step7_motion_videos.py              # all stimuli kept by step 4
-    python src/step7_motion_videos.py --stim 1 12  # only these stimulus numbers (column n of onsets.csv)
+    python src/step5_motion_videos.py              # all stimuli kept by step 4
+    python src/step5_motion_videos.py --stim 1 12  # only these stimulus numbers (column n of onsets.csv)
 
 Outputs (config.DIR_VIDEOS): stim_XX_<date>_<time>.mp4
 """

@@ -21,12 +21,10 @@ delivered together with an LED that is visible in the video. The pipeline:
 | 2 | `step2_onsets.py` | stimulus onsets / offsets (half-height crossings), quality flag | `2_onsets/onsets.csv` | seconds |
 | 3 | `step3_rois.py` | one ROI per animal, drawn once per video (or per piece of video) | `3_rois/rois.json` | a few clicks |
 | 4 | `step4_pixel_change.py` | pixel change in each ROI, -30..+30 s around each stimulus | `4_pixel_change/` | ~15 s per stimulus |
+| 5 | `step5_motion_videos.py` | one clip per stimulus, moving pixels in red (visual check of step 4) | `5_motion_videos/` | ~5 s per stimulus |
 | 6 | `step6_responses.py` | response / no response, latency, day vs night, sham control, paired test | `6_responses/` | seconds |
-| 7 | `step7_motion_videos.py` | one clip per stimulus, moving pixels in red | `7_motion_videos/` | ~5 s per stimulus |
-| 8 | `step8_states.py` | state of each animal, by hour, day vs night, tests | `8_states/` | ~4 s per stimulus, cached |
-| 9 | `step9_final_folder.py` | final folder: every step, per-stimulus figures, results, manual-scoring sheet | `final/` | a few minutes |
-
-(Step 5, per-animal figures, is now part of step 9.)
+| 7 | `step7_states.py` | state of each animal, by hour, day vs night, tests | `7_states/` | ~4 s per stimulus, cached |
+| 8 | `step8_final_folder.py` | final folder: every step, per-stimulus figures, results, manual-scoring sheet | `final/` | a few minutes |
 
 Run everything with **`arousal_pipeline.ipynb`**. It has one section per step, each followed by
 quality checks (`OK` / `WARNING` lines and figures). Every step can also run from a terminal, which
@@ -37,10 +35,10 @@ python src/step1_led.py
 python src/step2_onsets.py
 python src/step3_rois.py
 python src/step4_pixel_change.py
+python src/step5_motion_videos.py
 python src/step6_responses.py
-python src/step7_motion_videos.py
-python src/step8_states.py
-python src/step9_final_folder.py
+python src/step7_states.py
+python src/step8_final_folder.py
 ```
 
 ## Movement measure (step 4)
@@ -69,7 +67,7 @@ windows tile time).
 - Control: the same rule is applied around a sham stimulus 20 s before the real one, where nothing
   happens. Stimulus and sham are compared with an exact McNemar test, paired by animal and hour.
 
-## States (step 8)
+## States (step 7)
 
 At -1 s and +30 s, the animal is segmented (dark body on a light floor) and its compactness gives
 its posture: curled, half-curled or stretched. If it was moving, it is "awake".
@@ -80,7 +78,7 @@ cycle as the unit: an exact sign-flip test on the per-cycle differences.
 ## Exclusions
 
 Animal x time periods to leave out, for example an animal that escaped, are listed in
-`config.EXCLUDE`. They are removed from steps 6, 8 and 9.
+`config.EXCLUDE`. They are removed from steps 6, 7 and 8.
 
 ## Installation
 

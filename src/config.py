@@ -15,8 +15,8 @@ DIR_ONSETS = OUT_DIR / "2_onsets"
 DIR_ROIS = OUT_DIR / "3_rois"
 DIR_PIXELS = OUT_DIR / "4_pixel_change"
 DIR_RESPONSES = OUT_DIR / "6_responses"
-DIR_VIDEOS = OUT_DIR / "7_motion_videos"
-DIR_STATES = OUT_DIR / "8_states"
+DIR_VIDEOS = OUT_DIR / "5_motion_videos"
+DIR_STATES = OUT_DIR / "7_states"
 DIR_FINAL = OUT_DIR / "final"
 
 # ------------------------------------------------------------------ step 1: LED brightness curve
@@ -65,7 +65,7 @@ BEFORE, AFTER = 30, 30          # s, window around each stimulus
 STEPS = [0.5, 2.0]              # s, sampling intervals: 0.5 s for the classification (latency),
                                 # 2 s (= LAG: consecutive windows tile time) for the figures
 
-# ------------------------------------------------------------------ steps 6 and 8: analysis
+# ------------------------------------------------------------------ steps 6 and 7: analysis
 ANALYSIS_STEP = 0.5             # s, sampling interval used to classify responses and states
 FIGURE_STEP = 2.0               # s, sampling interval of the per-stimulus figures (final folder)
 MOVE_THRESHOLD = 100            # pixels: the animal moves if changed_px > this

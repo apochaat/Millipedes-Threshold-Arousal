@@ -1,4 +1,4 @@
-"""Step 8: state of every animal around every stimulus (tables), from -30 s to +30 s.
+"""Step 7: state of every animal around every stimulus (tables), from -30 s to +30 s.
 
 For each stimulus x animal ROI:
   movement  changed_px every 0.5 s (same method and settings as step 4, see config.py);
@@ -27,8 +27,8 @@ animals at rest). Successive stimuli of one animal are not independent, so the u
 the day / night cycle (a day and the night that follows): exact sign-flip test on the per-cycle
 differences % night - % day. With 4 cycles per animal the smallest possible p is 0.125.
 
-    python src/step8_states.py             # everything (~4 s per stimulus, cached afterwards)
-    python src/step8_states.py --figures   # only the statistics and figures, from states.csv
+    python src/step7_states.py             # everything (~4 s per stimulus, cached afterwards)
+    python src/step7_states.py --figures   # only the statistics and figures, from states.csv
 
 Outputs (config.DIR_STATES), the tables also as states.xlsx:
   states_timeline.csv       one row per stimulus x animal x time point (-30, -25, ... +30 s)
