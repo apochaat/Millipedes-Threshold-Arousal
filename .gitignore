@@ -1,0 +1,11 @@
+# data and outputs stay out of the repository
+results/
+*.avi
+*.mp4
+*.partial
+*.pkl
+
+# Python / Jupyter
+__pycache__/
+.ipynb_checkpoints/
+.venv/
