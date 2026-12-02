@@ -19,15 +19,12 @@ DIR_VIDEOS = OUT_DIR / "5_motion_videos"
 DIR_STATES = OUT_DIR / "7_states"
 DIR_FINAL = OUT_DIR / "final"
 
+# ------------------------------------------------------------------ sequences
+# Times when the set-up moved (YYYY-MM-DD_HH-MM-SS). Each video is split there into "sequences";
+# the LED ROI (step 1) and the animal ROIs (step 3) are drawn by hand once per sequence.
+SPLITS = ["2026-11-25_10-18-00", "2026-11-27_13-10-00"]
+
 # ------------------------------------------------------------------ step 1: LED brightness curve
-# ROI (x, y, width, height, in pixels of the 1920x1080 video) around the stimulus LED.
-# If the set-up moved, add "periods" with another ROI (times YYYY-MM-DD_HH-MM-SS, None = open-ended).
-# Set LED_ROI = None to draw it with the mouse.
-LED_ROI = [800, 516, 46, 36]
-LED_PERIODS = [
-    {"start": None, "end": "2026-11-25_10-18-00", "roi": [848, 419, 31, 34]},
-    {"start": "2026-11-27_13-10-00", "end": None, "roi": [826, 519, 46, 36]},
-]
 LED_STEP = 1                    # read 1 frame out of N (1 = all; a flash lasts ~0.5 s = 7 frames)
 
 # ------------------------------------------------------------------ step 2: stimulus onsets
@@ -45,10 +42,6 @@ ONSETS = dict(
 KEEP_DOUBTFUL = False           # also analyse the stimuli flagged "doubtful"
 
 # ------------------------------------------------------------------ step 3: animal ROIs
-# A "sequence" = one video, split if the set-up moved. The LED periods above split automatically;
-# add other split times here if needed.
-SPLITS = []                     # e.g. ["2026-11-28_09-30-00"]
-
 # Animal x time periods left out of every analysis (times YYYY-MM-DD_HH-MM-SS):
 EXCLUDE = [
     # roi1 escaped from its box during the night of 25-26/11 (not visible at stimuli 41 to 51)

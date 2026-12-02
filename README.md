@@ -15,9 +15,9 @@ delivered together with an LED that is visible in the video. The pipeline:
 
 | step | module | what | output (`results/`) | time |
 |---|---|---|---|---|
-| – | `config.py` | **all settings** (video folder, ROIs, thresholds, windows, day hours, exclusions) | – | – |
+| – | `config.py` | **all settings** (video folder, set-up moves, thresholds, windows, day hours, exclusions) | – | – |
 | – | `common.py` | shared tools: videos, true frame rate, preprocessing, day / night, exclusions | – | – |
-| 1 | `step1_led.py` | mean grey level of the LED ROI, every frame, absolute time | `1_led/` | ~1 h per 12 h video, once |
+| 1 | `step1_led.py` | mean grey level of the LED ROI, every frame, absolute time | `1_led/` | ~25 min per 12 h video (one process), once |
 | 2 | `step2_onsets.py` | stimulus onsets / offsets (half-height crossings), quality flag | `2_onsets/onsets.csv` | seconds |
 | 3 | `step3_rois.py` | one ROI per animal, drawn once per video (or per piece of video) | `3_rois/rois.json` | a few clicks |
 | 4 | `step4_pixel_change.py` | pixel change in each ROI, -30..+30 s around each stimulus | `4_pixel_change/` | ~15 s per stimulus |
@@ -58,15 +58,21 @@ Every time in the pipeline is an absolute clock time computed with this rate.
 
 ### 1. LED brightness (`step1_led.py`)
 
-Each video is read once from start to end. For every frame, the mean grey level inside a small
-rectangle around the stimulus LED (`LED_ROI`) is recorded with its absolute time. If the set-up was
-moved during the experiment, `LED_PERIODS` gives another rectangle for that period. This is the
-slow step (~1 h per 12 h video, several videos in parallel). A video is written to its CSV only once
-it is complete, and videos already done are skipped.
+You first draw a rectangle around the stimulus LED by hand, once per *sequence*. A sequence is a
+video, or a piece of a video when the set-up moved: give the times it moved in `SPLITS`. Drawing is
+done in two moves: a rough area on the whole frame, then the LED itself on a zoom of that area. The
+rectangles are saved in `led_rois.json` and reused; `--redraw` draws them all again.
 
-*Check:* the LED rectangle frames the LED in every video, every video is read to ~100 %, and the
+Each video is then read once from start to end. For every frame, the mean grey level inside the
+rectangle is recorded with its absolute time. To go fast, the frames are not converted to colour:
+the luma plane is read directly and rescaled (grey = a × Y + b, with a and b fitted on a few frames
+of each video), which gives the same values as the colour conversion. This is the slow step,
+several videos in parallel. A video is written to its CSV only once it is complete, and videos
+already done are skipped.
+
+*Check:* the LED rectangle frames the LED in every sequence, every video is read to ~100 %, and the
 curve shows one thin peak per hour.
-*Outputs:* `1_led/<video>.csv`, `1_led/led_all.csv`.
+*Outputs:* `1_led/led_rois.json`, `1_led/<video>.csv`, `1_led/led_all.csv`.
 
 ### 2. Stimulus onsets (`step2_onsets.py`)
 
@@ -93,8 +99,7 @@ reason.
 ### 3. Animal ROIs (`step3_rois.py`)
 
 One rectangle per animal box is drawn by hand on a frame taken 5 s before the first stimulus of
-each *sequence*. A sequence is one video, or a piece of a video when the set-up moved (`LED_PERIODS`,
-`SPLITS`). The boxes must always be drawn in the same order, so that roi1 is the same animal
+each sequence (the same sequences as for the LED, `SPLITS`). The boxes must always be drawn in the same order, so that roi1 is the same animal
 everywhere.
 
 *Check:* each rectangle contains one whole box. `check_order` also flags any ROI whose position

@@ -1,6 +1,6 @@
 """Step 3: one rectangle (ROI) per animal, drawn once per "sequence".
 
-A sequence = one video, split into pieces when the set-up moved (LED periods and config.SPLITS).
+A sequence = one video, split into pieces when the set-up moved (config.SPLITS), as in step 1.
 You draw the ROIs on a frame taken 5 s before the first stimulus of the sequence.
 ALWAYS DRAW THEM IN THE SAME ORDER: roi1 must be the same animal / box in every sequence
 (check_order() tells you if that is not the case).
@@ -11,7 +11,6 @@ ALWAYS DRAW THEM IN THE SAME ORDER: roi1 must be the same animal / box in every 
 Outputs (config.DIR_ROIS): rois.json  {sequence: {"roi1": [x, y, w, h], ...}}, rois.png
 """
 import argparse
-import datetime as dt
 import json
 
 import cv2
@@ -19,51 +18,9 @@ import numpy as np
 import pandas as pd
 
 import config as C
-from common import frame_at, list_videos, parse_time, start_time, true_fps
+from common import frame_at, sequence_of, sequences, start_time
 
 ROI_FILE = C.DIR_ROIS / "rois.json"
-
-
-def split_times():
-    t = {parse_time(s) for s in C.SPLITS}
-    for p in C.LED_PERIODS:
-        for k in ("start", "end"):
-            if p.get(k):
-                t.add(parse_time(p[k]))
-    return t
-
-
-def sequences(vids=None):
-    """[{name, video, start, end}] ; name = 'video_<start of the file>' (+ '_until_HHhMM' / '_from_HHhMM')."""
-    vids = vids or list_videos()
-    infos, fps = true_fps(vids)
-    cuts = split_times()
-    seqs = []
-    for v in vids:
-        t0 = start_time(v)
-        t1 = t0 + dt.timedelta(seconds=infos[v]["n_frames"] / fps[v])
-        cs = sorted(c for c in cuts if t0 < c < t1)
-        base = "video_" + t0.strftime("%Y-%m-%d_%Hh%M")
-        bounds = [None] + cs + [None]
-        for a, b in zip(bounds[:-1], bounds[1:]):
-            if not cs:
-                name = base
-            elif a is None:
-                name = f"{base}_until_{b:%Hh%M}"
-            elif b is None:
-                name = f"{base}_from_{a:%Hh%M}"
-            else:
-                name = f"{base}_{a:%Hh%M}-{b:%Hh%M}"
-            seqs.append(dict(name=name, video=v, start=a, end=b, fps=fps[v]))
-    return seqs
-
-
-def sequence_of(seqs, video_name, t):
-    for s in seqs:
-        if s["video"].name == video_name and (s["start"] is None or s["start"] <= t) and \
-                (s["end"] is None or t < s["end"]):
-            return s
-    return None
 
 
 def stimuli_with_sequence(onsets, seqs):

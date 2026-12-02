@@ -94,6 +94,50 @@ def frame_at(path, t_video, fps):
     return frame if ok else None
 
 
+# ---------------------------------------------------------------- sequences
+
+def split_times():
+    """Times when the set-up moved (config.SPLITS)."""
+    return {parse_time(s) for s in C.SPLITS}
+
+
+def sequences(vids=None):
+    """A sequence = one video, or a piece of video when the set-up moved (config.SPLITS): the LED ROI
+    (step 1) and the animal ROIs (step 3) are drawn once per sequence.
+    Returns [{name, video, start, end, fps}]; start / end = datetime of the split (None = start / end of
+    the video); name = 'video_<start of the file>' (+ '_until_HHhMM' / '_from_HHhMM')."""
+    vids = vids or list_videos()
+    infos, fps = true_fps(vids)
+    cuts = split_times()
+    seqs = []
+    for v in vids:
+        t0 = start_time(v)
+        t1 = t0 + dt.timedelta(seconds=infos[v]["n_frames"] / fps[v])
+        cs = sorted(c for c in cuts if t0 < c < t1)
+        base = "video_" + t0.strftime("%Y-%m-%d_%Hh%M")
+        bounds = [None] + cs + [None]
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            if not cs:
+                name = base
+            elif a is None:
+                name = f"{base}_until_{b:%Hh%M}"
+            elif b is None:
+                name = f"{base}_from_{a:%Hh%M}"
+            else:
+                name = f"{base}_{a:%Hh%M}-{b:%Hh%M}"
+            seqs.append(dict(name=name, video=v, start=a, end=b, fps=fps[v]))
+    return seqs
+
+
+def sequence_of(seqs, video_name, t):
+    for s in seqs:
+        if s["video"].name == video_name and (s["start"] is None or s["start"] <= t) and \
+                (s["end"] is None or t < s["end"]):
+            return s
+    return None
+
+
+
 # ---------------------------------------------------------------- movement measure
 
 def preprocess(grey):
