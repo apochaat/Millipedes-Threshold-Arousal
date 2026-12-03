@@ -333,6 +333,7 @@ any video scored with `src/curl_classifier_claude.py` (posture every 10 s). The 
 spent coiled in each direction by day and by night (`plots/coil_day_night.png`), with a timeline,
 % clockwise per hour and tests counted on episodes. Usage and method at the top of the file:
 `python src/coil_direction_claude.py --project <curl project folder> score`, then `report`.
+Exact package versions and install steps for these two scripts: `requirements_other_videos.txt`.
 
 ### 8. Final folder (`step8_final_folder.py`)
 

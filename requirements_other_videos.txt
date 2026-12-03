@@ -1,0 +1,23 @@
+# curl_classifier_claude.py + coil_direction_claude.py
+# Exact versions of the environment the scripts were developed and tested with (Python 3.11.18, Windows 11).
+#
+# Install in a NEW environment with Python 3.11:
+#   conda create -n millipedes python=3.11
+#   conda activate millipedes
+#   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# (without conda: py -3.11 -m venv millipedes, then millipedes\Scripts\activate, then the pip line)
+#
+# The extra index gives the CPU version of torch (no NVIDIA card needed, much smaller download).
+# Use opencv-python, NOT opencv-python-headless: the labelling windows need the GUI version.
+# tkinter (file dialogs) comes with Python on Windows; on Linux install python3-tk.
+# Check: python -c "import cv2, torch, sklearn, scipy; print('ok')"
+numpy==2.4.6
+pandas==3.1.2
+opencv-python==5.1.0.95
+scikit-learn==1.9.1
+joblib==1.6.0
+scipy==1.17.1
+matplotlib==3.11.2
+pillow==13.0.0
+torch==2.15.0
+torchvision==0.29.2
