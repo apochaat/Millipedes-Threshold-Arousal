@@ -3,28 +3,32 @@
 For each stimulus x animal ROI:
   movement  changed_px every 0.5 s (same method and settings as step 4, see config.py);
             the animal is "moving" when changed_px > MOVE_THRESHOLD.
-  posture   every TIMELINE_STEP s (and at -1 s) the animal is segmented on one frame
-            (dark body on the lighter floor) and its shape is measured:
+  posture   every TIMELINE_STEP s (and at -1 s) one frame of the ROI is classified by the trained
+            image classifier of posture_classifier.py (hand labels, see that file):
+              curled        tight coil: a small gap is allowed, but the head AND the tail touch the body
+              intermediate  coiled at the head, but the tail is not (fully) coiled
+              non curled    straight, U or S shape, or a loose coil (not tight at all)
+              no millipede  animal absent (shelter, out of the frame)
+              unknown       the classifier is not sure (top probability < posture_classifier.THRESHOLD)
+            Without a trained model (first run), the posture comes from the compactness of the segmented
+            animal (curled >= CURLED > intermediate >= STRETCHED > non curled), a rougher method.
+            The animal is also segmented (dark body on the lighter floor) to measure its size:
               diameter_px   diameter of the smallest circle containing the animal (full-size video pixels)
               compactness   body area / area of that circle (1 = full disc)
-            posture = curled      compactness >= CURLED   (tight spiral: diameter_px = coil diameter)
-                      half-curled CURLED > compactness >= STRETCHED (C / U / loose coil)
-                      stretched   compactness < STRETCHED
-                      not visible body area < NOT_VISIBLE x usual area of this animal
-                                  (hidden under the shelter, or outside the ROI)
-  state     "moving" if moving, else the posture ("curled", "half-curled", "stretched", "not visible").
+  state     "moving" if moving, else the posture.
             No "awake" / "asleep" label: whether these states are rest / sleep is what the experiment
             tests, so the states only describe what is seen.
   touches_edge  the animal touches the ROI edge: it may be cut, or merged with a wall / the
             neighbouring box -> diameter and posture are less reliable (tighter ROIs in step 3 help).
 
-Box walls / neighbouring boxes at the edge of the ROIs are dark like the animals: pixels that are
-dark in most frames of a sequence AND close to the ROI edge are removed before segmenting.
+The ROIs (step 3) are drawn inside the box walls, so the segmentation only drops a thin border
+(USE_WALL_MASK = True also removes the pixels that are dark in most frames near the ROI edge, for ROIs
+that include walls; it can also erase an animal that rests at the same place for hours).
 
 Times: t_rel_s = time relative to the stimulus onset (negative = before), clock_time = real time.
 Animal x periods listed in config.EXCLUDE are left out.
 
-Day vs night (state_stats): % moving (moving vs still, "not visible" left out) and % curled (among
+Day vs night (state_stats): % moving (moving vs still, "no millipede" / "unknown" left out) and % curled (among
 still animals). Successive stimuli of one animal are not independent, so the unit of the test is
 the day / night cycle (a day and the night that follows): exact sign-flip test on the per-cycle
 differences % night - % day. With 4 cycles per animal the smallest possible p is 0.125.
@@ -51,6 +55,7 @@ import pandas as pd
 
 import config as C
 from common import drop_excluded, hours, phase, preprocess, save_csv
+from step6_responses import classify_one
 
 DIR_STATES = C.DIR_STATES
 # mm per video pixel, ON THE FLOOR of the boxes (the camera sees the top of the 10 cm walls bigger):
@@ -68,6 +73,9 @@ CURLED, STRETCHED = 0.55, 0.30
 NOT_VISIBLE = 0.30
 EDGE_BAND = 0.20          # fraction of the ROI size where static dark pixels are treated as walls
 ALWAYS_DARK = 0.70        # fraction of frames where a pixel must be dark to count as a wall
+USE_WALL_MASK = False     # True for ROIs that include the box walls (see top of the file)
+POSTURE_NAMES = {"Curling": "curled", "Intermediate": "intermediate", "Non-curling": "non curled",
+                 "No millipede": "no millipede", "Unknown": "unknown"}
 
 
 def ellipse(s):
@@ -160,6 +168,8 @@ def wall_mask(crops):
     band = np.ones(shape, bool)
     band[eb:h - eb, eb:w - eb] = False
     walls = cv2.dilate(((frac >= ALWAYS_DARK) & band).astype(np.uint8), ellipse(5)).astype(bool)
+    if not USE_WALL_MASK:
+        walls[:] = False
     e = int(0.03 * min(h, w))                     # always drop a thin border
     walls[:e], walls[-e:], walls[:, :e], walls[:, -e:] = True, True, True, True
     return walls
@@ -199,10 +209,10 @@ def posture_of(s, usual_area):
     if s is None:
         return "no frame"
     if s["area_px"] < NOT_VISIBLE * usual_area:
-        return "not visible"
+        return "no millipede"
     if s["compactness"] >= CURLED:
         return "curled"
-    return "half-curled" if s["compactness"] >= STRETCHED else "stretched"
+    return "intermediate" if s["compactness"] >= STRETCHED else "non curled"
 
 
 # ---------------------------------------------------------------- tables
@@ -234,6 +244,10 @@ def run():
     for key, g in crops.items():
         masks[key] = segment(g, walls[(seq_of[key[0]], key[1])])
         shapes[key] = shape_of(masks[key])
+    import posture_classifier
+    classified = posture_classifier.predict(crops)
+    print("Posture: " + ("trained image classifier (posture_classifier.py)" if classified else
+                         "NO trained classifier -> compactness thresholds (rough): see posture_classifier.py"))
     usual = pd.DataFrame([dict(roi=k, area=s["area_px"]) for (n, k, t), s in shapes.items()]) \
         .groupby("roi").area.median().to_dict()
 
@@ -252,6 +266,8 @@ def run():
             for t in posture_times():
                 s = shapes.get((n, k, t))
                 p = posture_of(s, usual[k])
+                if classified and (n, k, t) in classified:
+                    p = POSTURE_NAMES[classified[(n, k, t)]]
                 post[t] = (p, s)
                 if t not in np.arange(WINDOW[0], WINDOW[1] + 1e-9, TIMELINE_STEP):
                     continue
@@ -260,7 +276,7 @@ def run():
                            when="before" if t < 0 else ("stimulus" if t == 0 else "after"),
                            state="moving" if mv else p, moving=mv,
                            max_changed_px=peak, posture=p,
-                           diameter_px=s["diameter_px"] if s and p != "not visible" else np.nan,
+                           diameter_px=s["diameter_px"] if s and p != "no millipede" else np.nan,
                            compactness=s["compactness"] if s else np.nan,
                            touches_edge=s["touches_edge"] if s else None)
                 if MM_PER_PX:
@@ -274,7 +290,7 @@ def run():
                 row.update({f"{when}_t_rel_s": t, f"{when}_clock_time": clock(onset, t),
                             f"{when}_state": "moving" if mv else p,
                             f"{when}_moving": mv, f"{when}_max_changed_px": peak, f"{when}_posture": p,
-                            f"{when}_diameter_px": s["diameter_px"] if s and p != "not visible" else np.nan,
+                            f"{when}_diameter_px": s["diameter_px"] if s and p != "no millipede" else np.nan,
                             f"{when}_compactness": s["compactness"] if s else np.nan,
                             f"{when}_touches_edge": s["touches_edge"] if s else None})
                 if MM_PER_PX:
@@ -283,14 +299,10 @@ def run():
             lat = float(hit.t_rel_s.min()) if len(hit) else np.nan
             row["first_move_after_s"] = lat
             row["first_move_clock_time"] = clock(onset, lat) if lat == lat else ""
-            if row["before_moving"]:
-                row["response"] = "active before"
-            elif lat <= RESPONSE:
-                row["response"] = f"yes (<= {RESPONSE} s)"
-            elif lat == lat:
-                row["response"] = f"late ({RESPONSE}-{WINDOW[1]} s)"
-            else:
-                row["response"] = "no"
+            cat, lat6, b0, peak = classify_one(m, 0, C.MOVE_THRESHOLD, C.REST, RESPONSE)
+            row["response"] = cat                       # same rule as step 6 (relative to the level before)
+            row["response_latency_s"] = lat6
+            row["response_ratio"] = round(peak / max(b0, 10), 2) if peak == peak else np.nan
             rows.append(row)
 
     tab = drop_excluded(pd.DataFrame(rows).sort_values(["stimulus", "animal"]), "animal")
@@ -302,9 +314,9 @@ def run():
         save_csv(df, DIR_STATES / f"{name}.csv")
     try:
         with pd.ExcelWriter(DIR_STATES / "states.xlsx") as xw:
-            tab.to_excel(xw, "states", index=False)
-            tl.to_excel(xw, "timeline", index=False)
-            summ.to_excel(xw, "summary", index=False)
+            tab.to_excel(xw, sheet_name="states", index=False)
+            tl.to_excel(xw, sheet_name="timeline", index=False)
+            summ.to_excel(xw, sheet_name="summary", index=False)
     except Exception as e:                                   # openpyxl missing or file open in Excel
         print(f"states.xlsx not written ({e})")
     check_images(tab, crops, masks, shapes)
@@ -345,9 +357,9 @@ def check_images(tab, crops, masks, shapes, size=200, ncol=10):
         cv2.imwrite(str(DIR_STATES / f"check_{seq}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
-STATE_ORDER = ["moving", "stretched", "half-curled", "curled", "not visible"]
-STATE_COLOUR = {"moving": "#D9622B", "stretched": "#A9C8EE", "half-curled": "#5B8FD1",
-                "curled": "#1F4E8C", "not visible": "#B5B5B5"}
+STATE_ORDER = ["moving", "non curled", "intermediate", "curled", "no millipede", "unknown"]
+STATE_COLOUR = {"moving": "#D9622B", "non curled": "#A9C8EE", "intermediate": "#5B8FD1",
+                "curled": "#1F4E8C", "no millipede": "#B5B5B5", "unknown": "#E3E3E3"}
 
 
 def shade_night(ax, x0, x1):
@@ -382,8 +394,8 @@ def _sign_flip_p(d):
 def state_stats(states, when="before"):
     """Day vs night of the states, per animal and pooled.
 
-    Two outcomes: 'moving' (moving vs still, 'not visible' excluded) and 'curled' (curled vs half-curled /
-    stretched, among still animals).
+    Two outcomes: 'moving' (moving vs still, 'no millipede' / 'unknown' excluded) and 'curled' (curled vs
+    intermediate / non curled, among still animals).
     Successive stimuli of one animal are not independent (state at one hour correlated with the next), so
     the unit of the test is the day / night CYCLE: a day (06:45-18:45) and the night that follows. For each
     complete cycle: difference = % night - % day. Test: exact sign-flip randomisation of these differences
@@ -479,7 +491,7 @@ def state_figures(states, when="before"):
     axs[-1, 0].set_xticklabels([f"{h:02d}:00" for h in range(0, 25, 2)], fontsize=8)
     axs[-1, 0].set_xlabel("time of day (stimuli at ~hh:55; grey = night, lights off "
                           f"{C.DAY[1]}-{C.DAY[0]}); number above a bar = stimuli")
-    fig.legend(handles, names, ncol=5, loc="upper center", frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0.995))
+    fig.legend(handles, names, ncol=6, loc="upper center", frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0.995))
     fig.suptitle(f"State of the animals at {label}, by hour of the day", y=0.955, fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(d / f"states_by_hour_{when}.png", dpi=120)
@@ -512,7 +524,7 @@ def state_figures(states, when="before"):
     ax.set_xticklabels(xl, fontsize=8)
     ax.set_ylim(0, 122)
     ax.set_ylabel("% of stimuli")
-    ax.legend(handles, names, ncol=5, loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, fontsize=8)
+    ax.legend(handles, names, ncol=6, loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, fontsize=8)
     ax.set_title(f"State at {label}: day vs night\n(p: night vs day, % moving and % curled among still animals; "
                  "exact test on the day / night cycles)", fontsize=9)
     _clean(ax)
@@ -544,7 +556,7 @@ def state_figures(states, when="before"):
     ax.tick_params(labelsize=8)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
-    ax.legend(handles, names, ncol=5, loc="upper center", bbox_to_anchor=(0.5, -0.35), frameon=False, fontsize=8)
+    ax.legend(handles, names, ncol=6, loc="upper center", bbox_to_anchor=(0.5, -0.35), frameon=False, fontsize=8)
     ax.set_title(f"State of each animal at {label}, every stimulus (grey = night)", fontsize=10)
     fig.tight_layout()
     fig.savefig(d / f"states_timeline_{when}.png", dpi=120)

@@ -44,28 +44,41 @@ def reference_frame(seq, on):
     return frame_at(seq["video"], max(0, first - 5), seq["fps"])
 
 
-def draw(frame, title):
+def draw(frame, title, guide=None):
+    """guide: previous ROIs of this sequence, drawn as thin dashed-like grey boxes with their name,
+    to keep the same order (they are only a guide: draw the new rectangles over them)."""
     s = min(1.0, 1400 / frame.shape[1])
-    small = cv2.resize(frame, None, fx=s, fy=s) if s < 1 else frame
+    small = cv2.resize(frame, None, fx=s, fy=s) if s < 1 else frame.copy()
+    for k, (x, y, w, h) in (guide or {}).items():
+        p0, p1 = (int(x * s), int(y * s)), (int((x + w) * s), int((y + h) * s))
+        cv2.rectangle(small, p0, p1, (160, 160, 160), 1)
+        cv2.putText(small, f"old {k}", (p0[0] + 4, p0[1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3)
+        cv2.putText(small, f"old {k}", (p0[0] + 4, p0[1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
     boxes = cv2.selectROIs(title, small, showCrosshair=False)
     cv2.destroyAllWindows()
     return {f"roi{i}": [int(round(v / s)) for v in b] for i, b in enumerate(boxes, 1)}
 
 
 def draw_missing(onsets, redraw=False):
-    """Opens a window for every sequence (with stimuli) that has no ROI yet."""
+    """Opens a window for every sequence (with stimuli) that has no ROI yet (all of them with redraw:
+    the previous rois.json is first copied to rois_before_<date>.json and its ROIs shown as a guide)."""
     seqs = sequences()
     on = stimuli_with_sequence(onsets, seqs)
     seqs = [s for s in seqs if s["name"] in set(on.sequence)]
-    rois = {} if redraw else load_rois()
+    old = load_rois()
     C.DIR_ROIS.mkdir(parents=True, exist_ok=True)
+    if redraw and old:
+        backup = C.DIR_ROIS / f"rois_before_{pd.Timestamp.now():%Y%m%d_%H%M}.json"
+        backup.write_text(json.dumps(old, indent=2))
+        print(f"Previous ROIs saved in {backup}")
+    rois = {} if redraw else old
     for s in seqs:
         if s["name"] in rois:
             continue
         n = int((on.sequence == s["name"]).sum())
         print(f"{s['name']} ({n} stimuli): draw the ROIs, ENTER after each one, ESC to finish. "
-              "Same order as before!", flush=True)
-        r = draw(reference_frame(s, on), f"{s['name']} - ENTER after each ROI, ESC to finish")
+              "Same order as before (old ROIs shown in grey)!", flush=True)
+        r = draw(reference_frame(s, on), f"{s['name']} - ENTER after each ROI, ESC to finish", old.get(s["name"]))
         if not r:
             raise RuntimeError("No ROI drawn.")
         rois[s["name"]] = r

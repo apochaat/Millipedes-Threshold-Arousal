@@ -57,12 +57,16 @@ BLUR = 3                        # Gaussian blur against compression noise
 BEFORE, AFTER = 30, 30          # s, window around each stimulus
 STEPS = [0.5, 2.0]              # s, sampling intervals: 0.5 s for the classification (latency),
                                 # 2 s (= LAG: consecutive windows tile time) for the figures
+CURVE_WINDOW = (-20, 20)        # s, part of the window shown in the changed_px curves (the data keep -30..+30 s)
+CURVE_YSCALE = "symlog"         # "symlog": linear up to MOVE_THRESHOLD, then logarithmic (small and large
+                                # movements both visible); "linear": plain scale, cut at the 99th percentile
 
 # ------------------------------------------------------------------ steps 6 and 7: analysis
 ANALYSIS_STEP = 0.5             # s, sampling interval used to classify responses and states
 FIGURE_STEP = 2.0               # s, sampling interval of the per-stimulus figures (final folder)
 MOVE_THRESHOLD = 100            # pixels: the animal moves if changed_px > this
-REST = 8                        # s without movement required before the stimulus (covers -10..0 s with the 2 s lag)
+REST = 8                        # s, baseline window before the stimulus (covers -10..0 s with the 2 s lag)
 RESPONSE = 5                    # s, response window after the stimulus
+RESPONSE_RATIO = 3              # response (animal still before) = changed_px > MOVE_THRESHOLD AND >= this x the max before
 CONTROL = -20                   # s, "sham stimulus": same computation where there is no stimulus
 DAY = ("06:45", "18:45")        # room lights on

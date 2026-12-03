@@ -393,7 +393,7 @@ def auto_scoring():
 
 # ---------------------------------------------------------------- 09 manual scoring (Excel)
 
-STATES = ["moving", "curled", "half-curled", "stretched", "not visible"]
+STATES = ["moving", "curled", "intermediate", "non curled", "no millipede", "unclear"]
 RESPONSES = ["yes", "no", "active before", "unclear"]
 MOVES = ["none", "head / antennae", "uncurling", "walking", "curling up", "other"]
 
@@ -423,7 +423,7 @@ def manual_scoring(stim, states, cls):
             f"   ROIs: {', '.join(rois)} (see 02_rois for which box is which ROI).",
             "2. Fill in the yellow columns (drop-down lists):",
             "   state_before  : state during the ~10 s before the stimulus",
-            f"   response      : yes = still before AND moves within {C.RESPONSE:g} s after; no = stays still;",
+            f"   response      : yes = still before AND clearly starts moving within {C.RESPONSE:g} s after; no = stays still;",
             "                   active before = was already moving (not judged); unclear = cannot tell",
             "   latency_s     : time from the stimulus onset to the first movement (s)",
             "   movement      : kind of the first movement after the stimulus",
@@ -478,7 +478,7 @@ def manual_scoring(stim, states, cls):
     au = wb.create_sheet("Automatic")
     c6 = cls.assign(key=pd.to_datetime(cls.onset_time).dt.strftime("%Y-%m-%d %H:%M:%S")).set_index(["key", "roi"])
     st = states.set_index(["stimulus", "animal"])
-    au.append(["id", "stimulus", "time", "animal", f"response_step6 ({C.MOVE_THRESHOLD} px, {C.RESPONSE:g} s)",
+    au.append(["id", "stimulus", "time", "animal", f"response_step6 (> {C.MOVE_THRESHOLD} px and x{C.RESPONSE_RATIO:g}, {C.RESPONSE:g} s)",
                "latency_step6_s", f"sham_step6 ({C.CONTROL:g} s)", "state_before_step7", "state_after_step7",
                "response_step7", "first_move_s"])
     for r, roi in pairs:
@@ -535,7 +535,7 @@ Excluded (config.EXCLUDE):
 | `05_pixel_change/` | changed_px every {C.FIGURE_STEP:g} s, -30..+30 s: one figure per stimulus with all animals and their automatic state (`per_stimulus/`), one grid per animal (`per_animal/`), mean curve, data. |
 | `06_before_after/` | mean changed_px before / after every stimulus, moved before / after, per animal and day / night. |
 | `07_stimulus_videos/` | one clip per stimulus, -30..+30 s, moving pixels in red; the stimulus starts at **0:30**. |
-| `08_automatic_scoring/` | `responses_*` (step 6: response vs sham stimulus, day / night, paired test) and `states_*` (step 7: moving / curled / half-curled / stretched / not visible, by hour, day vs night, tests). |
+| `08_automatic_scoring/` | `responses_*` (step 6: response vs sham stimulus, day / night, paired test) and `states_*` (step 7: moving / curled / intermediate / non curled / no millipede (posture from the trained image classifier), by hour, day vs night, tests). |
 | `09_manual_scoring/` | **`manual_scoring.xlsx`**: one row per animal x stimulus, drop-down lists, link to the clip; automatic scoring on a separate sheet (score blind first). |
 
 ## Movement measure
@@ -547,7 +547,8 @@ levels; a still animal gives 0. The animal moves when changed_px > {C.MOVE_THRES
 
 ## Responses (step 6)
 
-Response = still before the stimulus (-{C.REST + C.LAG:g}..0 s) and moving within {C.RESPONSE:g} s after. Control = the same
+Response = still before the stimulus (changed_px <= {C.MOVE_THRESHOLD}, -{C.REST + C.LAG:g}..0 s), then within {C.RESPONSE:g} s after,
+changed_px > {C.MOVE_THRESHOLD} AND >= {C.RESPONSE_RATIO:g} x its maximum before. Animals already moving are not judged. Control = the same
 rule around a sham stimulus at {C.CONTROL:g} s (chance level).
 
 | | stimulus | sham |
@@ -557,7 +558,7 @@ rule around a sham stimulus at {C.CONTROL:g} s (chance level).
 
 ## States before the stimulus (step 7)
 
-% moving (animals not visible left out); test = exact sign-flip test on the day / night cycles (a stimulus is
+% moving ("no millipede" and "unknown" left out); test = exact sign-flip test on the day / night cycles (a stimulus is
 not independent of the one an hour before, so the cycle is the unit; with 4 cycles per animal the smallest
 possible p is 0.125).
 

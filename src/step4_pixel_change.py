@@ -13,6 +13,7 @@ starting at the stimulus shows from 0 to ~2.5 s. The frame used at t is the real
 closest to t (no interpolation).
 
     python src/step4_pixel_change.py
+    python src/step4_pixel_change.py --figures   # only redraws the curves from samples_<step>.csv
 
 Outputs (config.DIR_PIXELS): samples_<step>.csv (one row per stimulus x ROI x time),
                              means_<step>.csv, curves_changed_px_<step>.png
@@ -177,28 +178,70 @@ def noise_check(d):
     return pd.DataFrame(rows)
 
 
-def fig_mean_curves(d, measure="changed_px"):
-    """Every stimulus (grey) and the mean +- SEM (black), per ROI."""
+def fig_mean_curves(d, measure="changed_px", window=None, yscale=None, ymax=None):
+    """Every stimulus (grey) and the mean +- SEM (black), per ROI.
+
+    window  (t0, t1) in s, the part shown (default config.CURVE_WINDOW); (-30, 30) = everything.
+    yscale  "symlog" (default config.CURVE_YSCALE): linear from 0 to MOVE_THRESHOLD, logarithmic above,
+            so a still animal (0), a small movement (~100) and a large one (~10 000) are all readable;
+            "linear": plain scale, cut at ymax (default: 99th percentile of the window, per ROI).
+    The dotted line is MOVE_THRESHOLD (the animal moves above it)."""
     import matplotlib.pyplot as plt
+    window = window or C.CURVE_WINDOW
+    yscale = yscale or C.CURVE_YSCALE
+    d = d[d.t_rel_s.between(*window)]
     rois = roi_order(d.roi)
-    fig, axs = plt.subplots(len(rois), 1, figsize=(11, 2.4 * len(rois)), sharex=True, squeeze=False)
+    fig, axs = plt.subplots(len(rois), 1, figsize=(11, 2.6 * len(rois)), sharex=True, squeeze=False)
     for ax, r in zip(axs[:, 0], rois):
         x = d[d.roi == r]
         for _, dd in x.groupby("stimulus"):
-            ax.plot(dd.t_rel_s, dd[measure], c="0.75", lw=0.6)
+            ax.plot(dd.t_rel_s, dd[measure], c="0.7", lw=0.6, alpha=0.7)
         g = x.groupby("t_rel_s")[measure]
         m, e = g.mean(), g.sem()
-        ax.fill_between(m.index, m - e, m + e, color="k", alpha=0.2, lw=0)
-        ax.plot(m.index, m, c="k", lw=1.4)
+        ax.fill_between(m.index, m - e, m + e, color="k", alpha=0.25, lw=0)
+        ax.plot(m.index, m, c="k", lw=1.6)
         ax.axvline(0, c="r", ls="--", lw=0.8)
+        if measure == "changed_px":
+            ax.axhline(C.MOVE_THRESHOLD, c="#2a6fdb", ls=":", lw=1)
+        if yscale == "symlog":
+            ax.set_yscale("symlog", linthresh=C.MOVE_THRESHOLD, linscale=1)
+            ax.set_ylim(0, max(10 * C.MOVE_THRESHOLD, 1.3 * x[measure].max()))
+        else:
+            top = ymax or x[measure].quantile(0.99)
+            ax.set_ylim(0, top)
+            n_cut = int(x.groupby("stimulus")[measure].max().gt(top).sum())
+            if n_cut:
+                ax.text(0.995, 0.97, f"{n_cut} curves go above the top", transform=ax.transAxes, ha="right",
+                        va="top", fontsize=7, color="0.4")
         ax.set_ylabel(f"{r}\n{measure}", fontsize=8)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+    axs[-1, 0].set_xlim(*window)
     axs[-1, 0].set_xlabel("time from stimulus onset (s)")
-    fig.suptitle(f"{measure}: {d.stimulus.nunique()} stimuli (grey), mean +- SEM (black)")
+    scale = (f"linear up to {C.MOVE_THRESHOLD} (dotted line = movement threshold), logarithmic above"
+             if yscale == "symlog" else "linear scale")
+    fig.suptitle(f"{measure}: {d.stimulus.nunique()} stimuli (grey), mean +- SEM (black), "
+                 f"{window[0]:g} to {window[1]:g} s; {scale}", fontsize=10)
     fig.tight_layout()
     return fig
 
 
+def curves(**kw):
+    """Redraws curves_changed_px_<step>.png from the saved samples (no video read)."""
+    import matplotlib.pyplot as plt
+    for p in C.STEPS:
+        fig = fig_mean_curves(load(p), **kw)
+        fig.savefig(C.DIR_PIXELS / f"curves_changed_px_{step_name(p)}.png", dpi=110)
+        plt.close(fig)
+
+
 if __name__ == "__main__":
-    import step2_onsets
-    run(step2_onsets.load())
-    print(noise_check(load()).to_string(index=False))
+    import sys
+    if "--figures" in sys.argv:                  # only redraws the curves, no video read
+        import matplotlib
+        matplotlib.use("Agg")
+        curves()
+    else:
+        import step2_onsets
+        run(step2_onsets.load())
+        print(noise_check(load()).to_string(index=False))
