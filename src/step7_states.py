@@ -12,7 +12,9 @@ For each stimulus x animal ROI:
                       stretched   compactness < STRETCHED
                       not visible body area < NOT_VISIBLE x usual area of this animal
                                   (hidden under the shelter, or outside the ROI)
-  state     "awake (moving)" if moving, else "rest - <posture>".
+  state     "moving" if moving, else the posture ("curled", "half-curled", "stretched", "not visible").
+            No "awake" / "asleep" label: whether these states are rest / sleep is what the experiment
+            tests, so the states only describe what is seen.
   touches_edge  the animal touches the ROI edge: it may be cut, or merged with a wall / the
             neighbouring box -> diameter and posture are less reliable (tighter ROIs in step 3 help).
 
@@ -22,8 +24,8 @@ dark in most frames of a sequence AND close to the ROI edge are removed before s
 Times: t_rel_s = time relative to the stimulus onset (negative = before), clock_time = real time.
 Animal x periods listed in config.EXCLUDE are left out.
 
-Day vs night (state_stats): % awake (awake vs rest, "not visible" left out) and % curled (among
-animals at rest). Successive stimuli of one animal are not independent, so the unit of the test is
+Day vs night (state_stats): % moving (moving vs still, "not visible" left out) and % curled (among
+still animals). Successive stimuli of one animal are not independent, so the unit of the test is
 the day / night cycle (a day and the night that follows): exact sign-flip test on the per-cycle
 differences % night - % day. With 4 cycles per animal the smallest possible p is 0.125.
 
@@ -256,7 +258,7 @@ def run():
                 mv, peak = is_moving(m, t - TIMELINE_STEP, t)
                 row = dict(base, animal=k, t_rel_s=t, clock_time=clock(onset, t),
                            when="before" if t < 0 else ("stimulus" if t == 0 else "after"),
-                           state="awake (moving)" if mv else f"rest - {p}", moving=mv,
+                           state="moving" if mv else p, moving=mv,
                            max_changed_px=peak, posture=p,
                            diameter_px=s["diameter_px"] if s and p != "not visible" else np.nan,
                            compactness=s["compactness"] if s else np.nan,
@@ -270,7 +272,7 @@ def run():
                 p, s = post[t]
                 mv, peak = is_moving(m, a, b)
                 row.update({f"{when}_t_rel_s": t, f"{when}_clock_time": clock(onset, t),
-                            f"{when}_state": "awake (moving)" if mv else f"rest - {p}",
+                            f"{when}_state": "moving" if mv else p,
                             f"{when}_moving": mv, f"{when}_max_changed_px": peak, f"{when}_posture": p,
                             f"{when}_diameter_px": s["diameter_px"] if s and p != "not visible" else np.nan,
                             f"{when}_compactness": s["compactness"] if s else np.nan,
@@ -328,7 +330,7 @@ def check_images(tab, crops, masks, shapes, size=200, ncol=10):
                 if s["area_px"]:
                     cv2.circle(c, (int(s["cx"]), int(s["cy"])), int(s["r"]), (0, 255, 255), 2)
                 tl = cv2.resize(c, (size, size))
-                st = getattr(r, f"{when}_state").replace("rest - ", "")
+                st = getattr(r, f"{when}_state")
                 d = getattr(r, f"{when}_diameter_px")
                 lines = [f"stim {r.stimulus} {r.animal} {t:+.0f} s",
                          getattr(r, f"{when}_clock_time")[11:19],
@@ -343,9 +345,9 @@ def check_images(tab, crops, masks, shapes, size=200, ncol=10):
         cv2.imwrite(str(DIR_STATES / f"check_{seq}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
-STATE_ORDER = ["awake (moving)", "rest - stretched", "rest - half-curled", "rest - curled", "rest - not visible"]
-STATE_COLOUR = {"awake (moving)": "#D9622B", "rest - stretched": "#A9C8EE", "rest - half-curled": "#5B8FD1",
-                "rest - curled": "#1F4E8C", "rest - not visible": "#B5B5B5"}
+STATE_ORDER = ["moving", "stretched", "half-curled", "curled", "not visible"]
+STATE_COLOUR = {"moving": "#D9622B", "stretched": "#A9C8EE", "half-curled": "#5B8FD1",
+                "curled": "#1F4E8C", "not visible": "#B5B5B5"}
 
 
 def shade_night(ax, x0, x1):
@@ -380,8 +382,8 @@ def _sign_flip_p(d):
 def state_stats(states, when="before"):
     """Day vs night of the states, per animal and pooled.
 
-    Two outcomes: 'awake' (awake vs rest, 'not visible' excluded) and 'curled' (curled vs half-curled /
-    stretched, among animals at rest).
+    Two outcomes: 'moving' (moving vs still, 'not visible' excluded) and 'curled' (curled vs half-curled /
+    stretched, among still animals).
     Successive stimuli of one animal are not independent (state at one hour correlated with the next), so
     the unit of the test is the day / night CYCLE: a day (06:45-18:45) and the night that follows. For each
     complete cycle: difference = % night - % day. Test: exact sign-flip randomisation of these differences
@@ -396,9 +398,9 @@ def state_stats(states, when="before"):
     s["t"] = pd.to_datetime(s.onset_time)
     s["cycle"] = (s.t - pd.Timedelta(hours=hours(C.DAY[0]))).dt.date
     st = s[f"{when}_state"]
-    outcomes = {"awake": st.map(lambda v: 1.0 if v == "awake (moving)" else
+    outcomes = {"moving": st.map(lambda v: 1.0 if v == "moving" else
                                 (0.0 if v in STATE_ORDER[1:4] else np.nan)),
-                "curled": st.map(lambda v: 1.0 if v == "rest - curled" else
+                "curled": st.map(lambda v: 1.0 if v == "curled" else
                                  (0.0 if v in STATE_ORDER[1:3] else np.nan))}
     rows = []
     for name, y in outcomes.items():
@@ -446,7 +448,7 @@ def state_figures(states, when="before"):
     stt = state_stats(states, when).set_index(["outcome", "animal"])
     label = "-1 s (just before the stimulus)" if when == "before" else "+30 s after the stimulus"
     handles = [plt.Rectangle((0, 0), 1, 1, color=STATE_COLOUR[k]) for k in STATE_ORDER]
-    names = [k.replace("rest - ", "rest: ") for k in STATE_ORDER]
+    names = STATE_ORDER
 
     # 1. % of each state per hour of the day: all animals, then one row per animal
     groups = [("all animals", s)] + [(r, s[s.animal == r]) for r in rois]
@@ -466,9 +468,9 @@ def state_figures(states, when="before"):
         ax.set_xlim(-0.2, 24.2)
         ax.set_yticks([0, 50, 100])
         ax.set_ylabel(f"{name}\n% of stimuli", fontsize=9)
-        a = stt.loc[("awake", "all" if name == "all animals" else name)]
+        a = stt.loc[("moving", "all" if name == "all animals" else name)]
         peak = "" if np.isnan(a.peak_hour) else f"\npeak ~{int(a.peak_hour):02d}:{int(a.peak_hour % 1 * 60):02d}"
-        ax.text(1.005, 0.5, f"% awake\nday {a.pct_day:.0f} %\nnight {a.pct_night:.0f} %\n"
+        ax.text(1.005, 0.5, f"% moving\nday {a.pct_day:.0f} %\nnight {a.pct_night:.0f} %\n"
                 f"night > day in\n{int(a.n_cycles_night_higher)}/{int(a.n_cycles)} cycles\n{p_txt(a.p_day_night)}{peak}",
                 transform=ax.transAxes, fontsize=7, va="center")
         _clean(ax)
@@ -498,20 +500,20 @@ def state_figures(states, when="before"):
                 ax.bar(x, pct[k], 0.85, bottom=b, color=STATE_COLOUR[k], ec="white", lw=1)
                 if pct[k] >= 8:
                     ax.text(x, b + pct[k] / 2, f"{pct[k]:.0f}", ha="center", va="center", fontsize=7,
-                            color="white" if k in ("awake (moving)", "rest - curled") else "#222222")
+                            color="white" if k in ("moving", "curled") else "#222222")
                 b += pct[k]
             ax.text(x, 101, f"n={len(gg)}", ha="center", va="bottom", fontsize=7, color="0.4")
             xt.append(x)
             xl.append(f"{'day' if ph == 'day' else 'night'}\n{r}")
-        a, c = stt.loc[("awake", r)], stt.loc[("curled", r)]
-        ax.text(i * 2.6 + 0.5, 107, f"awake {p_txt(a.p_day_night)}\ncurled {p_txt(c.p_day_night)}",
+        a, c = stt.loc[("moving", r)], stt.loc[("curled", r)]
+        ax.text(i * 2.6 + 0.5, 107, f"moving {p_txt(a.p_day_night)}\ncurled {p_txt(c.p_day_night)}",
                 ha="center", va="bottom", fontsize=7)
     ax.set_xticks(xt)
     ax.set_xticklabels(xl, fontsize=8)
     ax.set_ylim(0, 122)
     ax.set_ylabel("% of stimuli")
     ax.legend(handles, names, ncol=5, loc="upper center", bbox_to_anchor=(0.5, -0.2), frameon=False, fontsize=8)
-    ax.set_title(f"State at {label}: day vs night\n(p: night vs day, % awake and % curled among resting animals; "
+    ax.set_title(f"State at {label}: day vs night\n(p: night vs day, % moving and % curled among still animals; "
                  "exact test on the day / night cycles)", fontsize=9)
     _clean(ax)
     fig.tight_layout()

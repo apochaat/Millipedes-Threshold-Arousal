@@ -4,11 +4,11 @@ For every stimulus and animal:
   moving at t   if changed_px(t) > MOVE_THRESHOLD (100 pixels)
   "active before"  the animal moved between -REST s and 0 s (values at t cover t-2..t, so
                    REST = 8 s covers -10..0 s) -> cannot be judged, left out of the percentages
-  "response"       at rest before, and moving at least once in (0, RESPONSE] s
-  "no response"    at rest before and still after
+  "response"       still before, and moving at least once in (0, RESPONSE] s
+  "no response"    still before and still after
   latency          first moving sample after the stimulus (upper bound, at the sampling step)
 Control ("sham stimulus"): exactly the same computation centred on CONTROL (-20 s), where there
-is no stimulus. It gives the chance that a resting animal starts moving on its own in a window of
+is no stimulus. It gives the chance that a still animal starts moving on its own in a window of
 the same length. A real response = % response clearly above the control.
 Day / night: from the clock time of the stimulus (DAY). The image has the same brightness day and
 night (infrared camera), so check the room light schedule.
@@ -102,7 +102,7 @@ def stars(p):
 
 def stats(tab):
     """Stimulus vs sham, PAIRED test (same animal, same hour): exact McNemar on the trials where the
-    animal was at rest before both the stimulus and the sham.
+    animal was still before both the stimulus and the sham.
       b = response to the stimulus but not to the sham, c = the reverse; p from b vs c only.
     Difference = % response stimulus - % response sham on these paired trials (percentage points)."""
     rows = []
@@ -250,7 +250,7 @@ def fig_percentages(summ, st=None):
                         va="bottom", fontsize=7)
     ax.set_xticks(np.arange(len(groups)))
     ax.set_xticklabels(groups)
-    ax.set_ylabel("% stimuli with a response\n(animals at rest before)")
+    ax.set_ylabel("% stimuli with a response\n(animals still before)")
     ax.set_ylim(0, 115)
     ax.legend(fontsize=8, ncol=2, frameon=False, loc="upper left")
     ax.set_title(f"stimulus vs control (same computation at {C.CONTROL:g} s, no stimulus); bars = 95 % CI\n"
@@ -263,9 +263,9 @@ def fig_percentages(summ, st=None):
 
 
 def fig_moving_fraction(d, tab, st=None, det=None, measure="changed_px", after=15):
-    """% of resting animals that are moving at each time, around the stimulus and around the sham.
+    """% of still animals that are moving at each time, around the stimulus and around the sham.
 
-    Only the "before" window is used to select the animals (at rest from -REST to 0), nothing after,
+    Only the "before" window is used to select the animals (still from -REST to 0), nothing after,
     so there is no selection bias: if the stimulus wakes the animals, the red curve rises above the
     grey one after 0. Shaded = 95 % CI (Wilson). The sham window stops before the real stimulus."""
     import matplotlib.pyplot as plt
@@ -287,7 +287,7 @@ def fig_moving_fraction(d, tab, st=None, det=None, measure="changed_px", after=1
             pct = 100 * k / n
             ci = np.array([wilson(a, b) for a, b in zip(k, n)])
             ax.fill_between(pct.index, ci[:, 0], ci[:, 1], color=col, alpha=0.15, lw=0)
-            ax.plot(pct.index, pct, color=col, lw=1.6, label=f"{label}, n = {len(keep)} resting")
+            ax.plot(pct.index, pct, color=col, lw=1.6, label=f"{label}, n = {len(keep)} still")
         ax.axvline(0, color="k", ls="--", lw=0.8)
         ax.axvspan(-C.REST, 0, color="0.9", lw=0, zorder=0)
         if st is not None:
@@ -305,7 +305,7 @@ def fig_moving_fraction(d, tab, st=None, det=None, measure="changed_px", after=1
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
     axs[-1, 0].set_xlabel("time from stimulus / from sham (s)")
-    fig.suptitle(f"% of resting animals moving (changed_px > {thr}); grey band = rest required before; "
+    fig.suptitle(f"% of still animals moving (changed_px > {thr}); grey band = stillness required before; "
                  "shaded = 95 % CI", fontsize=9)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     if det is not None and det["detectable_pct_stimulus"] == det["detectable_pct_stimulus"]:

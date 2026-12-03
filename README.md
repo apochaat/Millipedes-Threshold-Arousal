@@ -8,7 +8,7 @@ delivered together with an LED that is visible in the video. The pipeline:
 2. measures the movement of each animal around it;
 3. classifies each stimulus as response / no response, by day and by night, against a sham-stimulus
    control;
-4. scores the state of each animal (awake, or resting curled / half-curled / stretched);
+4. describes the state of each animal (moving, or still and curled / half-curled / stretched);
 5. assembles a final folder with every step, the results and an Excel sheet for manual scoring.
 
 ## Pipeline
@@ -124,7 +124,7 @@ starts at the stimulus shows from 0 to ~2.5 s. Samples are taken every 0.5 s, fo
 classification and the latency, and every 2 s, for the figures (2 s = the lag, so consecutive
 windows tile time) (`STEPS`).
 
-*Check:* on an example, the counted pixels are on the animal. At rest, changed_px is exactly 0 in
+*Check:* on an example, the counted pixels are on the animal. When the animal is still, changed_px is exactly 0 in
 many samples. The mean just after the onset is not higher than before, so the LED flash is not
 counted as movement.
 *Outputs:* `4_pixel_change/samples_<step>.csv` (one row per stimulus × animal × time),
@@ -146,11 +146,11 @@ For every animal and every stimulus:
 - the animal is *moving* when `changed_px > MOVE_THRESHOLD` (100);
 - *active before*: it moved in the 10 s before the stimulus. These cases cannot be judged and are
   left out of the percentages;
-- *response*: it was at rest before and moved within `RESPONSE` (5 s) after the stimulus. The
+- *response*: it was still before and moved within `RESPONSE` (5 s) after the stimulus. The
   latency is the first moving sample. *No response*: it stayed still.
 
 **Control**: exactly the same rule is applied around a sham stimulus 20 s before the real one
-(`CONTROL`), where nothing happens. This gives the chance that a resting animal starts moving on
+(`CONTROL`), where nothing happens. This gives the chance that a still animal starts moving on
 its own. Stimulus and sham are compared with an exact McNemar test, paired by animal and hour.
 The step also gives the smallest effect the data could have detected (power), and the % response
 for several thresholds and windows (sensitivity).
@@ -161,31 +161,92 @@ figures (grid, percentages, % moving after the stimulus vs after the sham).
 
 ### 7. States (`step7_states.py`)
 
-At -1 s and +30 s, and every 5 s, each animal is segmented on one frame (dark body on a light
-floor). The walls of the boxes are removed first: they are dark like the animals, but static. The
-compactness of the body (its area / the area of the smallest circle around it) gives its posture:
+This step describes what each animal is doing around each stimulus: is it moving, and if not, what
+shape is its body in. The states are named only from what is seen (*moving*, *curled*,
+*half-curled*, *stretched*, *not visible*). They are deliberately **not** called "awake" or
+"asleep" / "rest": whether a still, curled animal is asleep is what the experiment tries to show,
+so it cannot be part of the labels.
 
-- curled ≥ 0.55;
-- half-curled ≥ 0.30;
-- stretched below 0.30;
-- not visible if the body is much smaller than usual (hidden, or outside the ROI).
+**1. Time points.** For every stimulus × animal, one frame is taken at -1 s (just before the
+stimulus), at +30 s, and every 5 s from -30 s to +30 s (`TIMELINE_STEP`). Each frame is cropped to
+the animal's ROI (step 3) and halved in size (`POSTURE_SCALE`), which is enough for the shape.
 
-If the animal moved (changed_px, as in step 4), its state is "awake (moving)"; otherwise it is
-"rest - <posture>". The coil diameter is also given, in pixels and mm.
+**2. Segmenting the animal** (`dark_mask`, `wall_mask`, `segment`). The animal is dark on a
+lighter floor.
 
-Day vs night is compared on two measures:
-- % awake;
-- among resting animals, % curled.
+- *Dark pixels.* The crop is blurred, and a threshold is computed automatically (Otsu) on the grey
+  levels, with bright reflections clipped at 150 so they do not pull the threshold up. The
+  threshold is kept between 95 and 118 grey levels. Pixels darker than it are "dark".
+- *Box walls.* The walls of the box and the neighbouring box are dark too, but they do not move.
+  For each sequence × ROI, the fraction of frames in which each pixel is dark is computed over all
+  the frames read. Pixels dark in at least 70 % of the frames (`ALWAYS_DARK`) **and** within 20 %
+  of the ROI size from its edge (`EDGE_BAND`) are walls and are removed. Both conditions are
+  needed: an animal that sleeps at the same place for hours is dark in most frames too, but it is
+  not at the edge. A thin border (3 % of the ROI) is always removed.
+- *Cleaning.* A morphological opening (disc of ~19 px in the full-size video) removes thin dark
+  objects (cables, legs, antennae); a closing (~9 px) fills small holes in the body.
+- *The animal* is the largest dark object left.
 
-Successive hours of one animal are not independent, so the unit of the test is the day / night
-cycle (a day and the night that follows): an exact sign-flip test on the per-cycle differences
-% night − % day. With 4 cycles per animal the smallest possible p is 0.125. The frames read are
-cached, so `--figures` redoes the statistics and figures in seconds.
+**3. Measuring the shape** (`shape_of`). On the segmented body:
 
-*Check:* in `check_<sequence>.jpg` the red mask covers the animal and the yellow circle fits it.
+- `area_px`: area of the body (full-size video pixels);
+- `diameter_px`: diameter of the smallest circle that contains the whole body; also in mm
+  (`diameter_mm`, 0.27 mm per pixel, measured on the floor of the boxes, ±10 %). For a curled animal
+  it is the diameter of the coil;
+- `compactness` = body area / area of that circle. A tight spiral fills most of its circle
+  (compactness close to 1); a straight animal is a thin band across a large circle (close to 0).
+  The measure does not depend on the size of the animal or on its orientation;
+- `touches_edge`: the body touches the ROI edge. It may be cut by the ROI or merged with a wall,
+  so its diameter and posture are less reliable.
+
+**4. Posture** (`posture_of`), from the compactness:
+
+| posture | rule |
+|---|---|
+| curled | compactness ≥ 0.55 (`CURLED`) |
+| half-curled (C, U, loose coil) | 0.30 ≤ compactness < 0.55 |
+| stretched | compactness < 0.30 (`STRETCHED`) |
+| not visible | area < 30 % of the usual area of this animal (`NOT_VISIBLE`): hidden under the shelter, or out of the ROI |
+
+The usual area of an animal is the median of all its measured areas.
+
+**5. State.** Movement is measured exactly as in step 4: each frame is compared with the frame
+2 s before, and `changed_px` counts the pixels that changed by more than 12 grey levels, every
+0.5 s. The animal is *moving* when `changed_px > MOVE_THRESHOLD` (100) at least once in the window:
+
+- state **before** the stimulus: window -10..0 s, posture at -1 s;
+- state **after** the stimulus: window 0..+30 s, posture at +30 s;
+- timeline: the 5 s before each time point.
+
+The state is `moving` if the animal moved in the window, otherwise its posture (`curled`,
+`half-curled`, `stretched` or `not visible`). The table also gives the time of the first movement
+after the stimulus and a response label like step 6 (window 0..`RESPONSE` s).
+
+**6. Day vs night** (`state_stats`). Two measures are compared:
+
+- % moving (moving vs still; "not visible" left out);
+- among still animals, % curled (curled vs half-curled or stretched).
+
+The state of an animal at one hour is not independent of its state an hour before, so single
+stimuli cannot be the unit of the test. The unit is the **day / night cycle**: a day (06:45–18:45,
+`DAY`) and the night that follows. For each animal and each complete cycle, the difference
+% night − % day is computed. The test is an exact sign-flip randomisation: if night and day did
+not differ, swapping them within any cycle would be as likely, so the observed mean difference is
+compared with the means of all 2ⁿ sign combinations. With 4 cycles per animal the smallest possible
+p is 2/2⁴ = 0.125: one animal alone can never be significant, only the pooled test (all animals'
+cycles) can. Fisher's exact test on all stimuli is also given for comparison, but it wrongly
+assumes the stimuli are independent. `peak_hour` (a 24 h cosinor logistic fit) is descriptive
+only.
+
+The frames read are cached (`cache.pkl`, rebuilt automatically if the stimuli, ROIs or settings
+change). `--figures` redoes only the statistics and figures from `states.csv`, in seconds.
+
+*Check:* in `check_<sequence>.jpg` (each stimulus × animal at -1 s and +30 s) the red mask covers
+the animal, without the walls, and the yellow circle fits it. The posture written on the image
+matches what you see.
 *Outputs:* `7_states/states.csv` (before / after per stimulus × animal), `states_timeline.csv`
 (every 5 s), `states_summary.csv`, `states_stats_<before|after>.csv`, figures by hour, day vs
-night, and over the whole recording.
+night, and over the whole recording; all tables also in `states.xlsx`.
 
 ### 8. Final folder (`step8_final_folder.py`)
 
