@@ -1,41 +1,44 @@
 #!/usr/bin/env python3
 """
 coil_direction_claude.py - direction of coiling (clockwise / counterclockwise) of millipedes in long
-top-view videos, over time. Extension of curl_classifier_claude.py: it uses the SAME project folder
-(chambers, videos, posture predictions) and needs no stimulus.
+top-view videos, SCORED BY HAND, and the time spent coiled in each direction by day and by night.
+Extension of curl_classifier_claude.py: it uses the SAME project folder (chambers, videos, posture
+predictions) and needs no stimulus.
 
 Definition (seen from above, as in the video): follow the body FROM THE HEAD (centre of the coil) TO
-THE TAIL (outside); it turns clockwise or counterclockwise on the screen. Only the intervals that the
-posture classifier scored "Curling" or "Intermediate" are scored for direction.
+THE TAIL (outside); it turns clockwise or counterclockwise on the screen.
 
-Method in one paragraph
-    Same image description as curl_classifier_claude (frozen ImageNet MobileNetV3-Small, mean over 4
-    rotations) and a logistic regression, with one addition: a MIRRORED image has the OPPOSITE
-    direction. Every hand label therefore also gives a mirrored training example with the opposite
-    label, and the prediction averages p(clockwise | image) and p(counterclockwise | mirrored image),
-    which makes it exactly symmetric (no built-in preference for one direction). Accuracy is estimated
-    by cross-validation holding out whole 10-min blocks. p between 1-THRESHOLD and THRESHOLD = unclear.
+Method
+    1. The posture predictions of curl_classifier_claude (one interval every 10 s) give the coiling
+       EPISODES of each animal: consecutive intervals scored Curling or Intermediate, without a gap.
+    2. Each episode gets CHECKPOINTS: its first interval, then one every --every minutes (default 10)
+       while it lasts, so that a change of direction inside a long episode is seen.
+    3. You score every checkpoint by hand (photo of the chamber at that moment). Photos are shown in
+       random order (animals, days and nights mixed) so that the previous answer does not bias the next.
+    4. Every coiled interval takes the direction of the last checkpoint at or before it in its episode
+       (the first checkpoint for the intervals before it). Time in each direction = sum of these
+       intervals. A checkpoint scored "not coiled" (posture error) removes its intervals from the
+       coiled time.
 
 Over time
-    coiling EPISODE = consecutive coiled intervals (Curling / Intermediate) of one animal, without a
-    gap. Its direction = the majority of its scored intervals. Each episode is one "decision" of the
-    animal, so the preference test counts episodes, not intervals (intervals of one episode are not
-    independent): exact binomial test of the clockwise episodes vs 50 %. Also: % clockwise time per
-    animal, per video, per hour, day vs night (--day), direction changes WITHIN an episode.
+    % of the recorded time spent coiled clockwise / counterclockwise, by day and by night (--day =
+    lights-on hours), per animal and for all animals; also per hour of the day.
+    Episode direction = the direction it spent most time in. Each episode is one "decision" of the
+    animal, so tests count episodes, not intervals (intervals of one episode are not independent):
+    preference = exact binomial test of the clockwise episodes vs 50 %; day vs night = Fisher exact
+    test on the episodes starting by day vs by night.
 
 Workflow (after curl_classifier_claude.py setup / sample / label / train / predict on the videos)
-    python coil_direction_claude.py --project P label   [--n 100] [--uncertain]
-    python coil_direction_claude.py --project P train
-    python coil_direction_claude.py --project P predict [--video "F:/x/*.avi"]   (default: every scored video)
+    python coil_direction_claude.py --project P score   [--every 10] [--order time]   (resumable)
     python coil_direction_claude.py --project P report  [--day 06:45-18:45]
 
-The photos to label are the project's training photos that were labelled Curling / Intermediate
-(label more postures first if there are too few). Keys: 1 clockwise, 2 counterclockwise, 3 unclear,
-SPACE skip, B undo, ESC stop (saved after every answer).
+Keys while scoring: 1 or R = clockwise, 2 or L = counterclockwise, 3 = unclear,
+4 = not coiled (posture error / no animal), SPACE skip, B back (undo), ESC stop. Saved after every
+answer; run 'score' again to continue. 'score' runs 'report' when every checkpoint is scored.
 
-Outputs in <project>/coil/: labels.csv, model/ (classifier, training_report.txt, cv_errors.jpg),
-predictions/<animal>_direction.csv (every coiled interval), <animal>_episodes.csv, summary.csv,
-hourly.csv, day_night.csv, plots/coil_timeline.png, plots/coil_by_hour.png, qc/.
+Outputs in <project>/coil/: checkpoints.csv, scores.csv, photos/, results/<animal>_intervals.csv,
+results/<animal>_episodes.csv, summary.csv, day_night.csv, hourly.csv,
+plots/coil_day_night.png, plots/coil_timeline.png, plots/coil_by_hour.png.
 """
 import argparse
 import random
@@ -49,12 +52,14 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import curl_classifier_claude as CC  # noqa: E402
 
-CW, CCW, UNCLEAR = "clockwise", "counterclockwise", "unclear"
-OPPOSITE = {CW: CCW, CCW: CW}
+CW, CCW, UNCLEAR, NOT_COILED = "clockwise", "counterclockwise", "unclear", "not coiled"
+NOT_SCORED = "not scored"
 COILED = ("Curling", "Intermediate")
-THRESHOLD = 0.7
-COLORS = {CW: "#D9622B", CCW: "#1F6FB4", UNCLEAR: "#BBBBBB"}
-LABEL_FIELDS = ["sample_id", "id", "video_key", "time_s", "datetime", "label", "labeled_at", "image"]
+COLORS = {CW: "#D9622B", CCW: "#1F6FB4", UNCLEAR: "#BBBBBB", NOT_SCORED: "#E3D9A6"}
+CP_FIELDS = ["cp_id", "id", "video_key", "video_name", "episode", "interval", "frame", "datetime", "image"]
+SCORE_FIELDS = ["cp_id", "label", "scored_at"]
+KEYS = {ord("1"): CW, ord("r"): CW, ord("R"): CW, ord("2"): CCW, ord("l"): CCW, ord("L"): CCW,
+        ord("3"): UNCLEAR, ord("4"): NOT_COILED}
 
 
 class Coil:
@@ -62,26 +67,107 @@ class Coil:
         self.prj = prj
         self.dir = prj.dir / "coil"
 
-    labels_csv = property(lambda s: s.dir / "labels.csv")
-    model_f = property(lambda s: s.dir / "model" / "classifier.joblib")
-    parts = property(lambda s: s.dir / "predictions" / "_parts")
+    cp_csv = property(lambda s: s.dir / "checkpoints.csv")
+    scores_csv = property(lambda s: s.dir / "scores.csv")
 
-    def labels(self):
-        return CC.read_csv(self.labels_csv)
+    def checkpoints(self):
+        return CC.read_csv(self.cp_csv)
 
-    def save(self, rows):
-        CC.write_csv(self.labels_csv, rows, LABEL_FIELDS)
+    def scores(self):
+        return {r["cp_id"]: r for r in CC.read_csv(self.scores_csv)}
+
+    def save_scores(self, sc):
+        CC.write_csv(self.scores_csv, list(sc.values()), SCORE_FIELDS)
 
 
 # =========================================================================================
-# label
+# posture intervals and episodes
+# =========================================================================================
+def postures(prj):
+    """All posture intervals of the project (every scored video), sorted by animal and time."""
+    parts = sorted(prj.parts_dir.glob("*.csv"))
+    if not parts:
+        sys.exit("No posture predictions: run curl_classifier_claude.py predict on the videos first.")
+    p = pd.concat([pd.read_csv(f, dtype=str, keep_default_na=False) for f in parts], ignore_index=True)
+    p = p[p["label"] != ""].copy()
+    p["interval"] = p["interval"].astype(int)
+    p["tstart"] = pd.to_datetime(p["start_datetime"])
+    p["dur"] = (pd.to_datetime(p["end_datetime"]) - p["tstart"]).dt.total_seconds()
+    return p.sort_values(["id", "tstart"]).reset_index(drop=True)
+
+
+def add_episodes(p, interval):
+    """Column 'episode' (id_video_n) for the coiled intervals, '' for the others. A gap in the
+    recording (> 1.5 intervals) or a change of video ends an episode."""
+    ep = np.full(len(p), "", dtype=object)
+    coiled = p["label"].isin(COILED).to_numpy()
+    t0 = p["tstart"].to_numpy()
+    t1 = pd.to_datetime(p["end_datetime"]).to_numpy()
+    ids, vids = p["id"].to_numpy(), p["video_key"].to_numpy()
+    n, k = 0, None
+    for i in range(len(p)):
+        if not coiled[i]:
+            k = None
+            continue
+        new = (k is None or ids[i] != ids[i - 1] or vids[i] != vids[i - 1]
+               or (t0[i] - t1[i - 1]) / np.timedelta64(1, "s") > 1.5 * interval)
+        if new:
+            n += 1
+            k = f"{ids[i]}_{n:05d}"
+        ep[i] = k
+    p["episode"] = ep
+    return p
+
+
+def make_checkpoints(prj, co, every_min):
+    """Checkpoints of every episode (first interval, then one every every_min). Existing checkpoints
+    (and their scores) are kept; new episodes (new videos) add new ones."""
+    p = add_episodes(postures(prj), prj.s("interval_s"))
+    old = {r["cp_id"]: r for r in co.checkpoints()}
+    rows = dict(old)
+    for e, g in p[p["episode"] != ""].groupby("episode", sort=False):
+        last = None
+        for r in g.itertuples():
+            if last is None or (r.tstart - last).total_seconds() >= every_min * 60 - 1e-6:
+                cp = f"{r.video_key}_{r.id}_{r.interval}"
+                if cp not in rows:
+                    rows[cp] = dict(cp_id=cp, id=r.id, video_key=r.video_key, video_name=r.video_name,
+                                    episode=e, interval=r.interval, frame=r.frame,
+                                    datetime=r.start_datetime, image=f"photos/{CC.safe_name(cp)}.jpg")
+                last = r.tstart
+    CC.write_csv(co.cp_csv, list(rows.values()), CP_FIELDS)
+    return list(rows.values())
+
+
+def extract_photos(prj, co, cps):
+    """Full-resolution chamber photo of every checkpoint (one pass per video, only missing photos)."""
+    animals = {an["id"]: an for an in prj.cfg["animals"]}
+    vids = prj.videos()
+    todo = {}
+    for r in cps:
+        if not (co.dir / r["image"]).exists():
+            todo.setdefault(r["video_key"], {}).setdefault(int(r["frame"]), []).append(r)
+    for key, need in todo.items():
+        vr = vids.get(key)
+        if vr is None or not Path(vr["video_path"]).exists():
+            print(f"{key}: video not found - its checkpoints cannot be shown")
+            continue
+        print(f"\n{vr['video_name']}: extracting {sum(map(len, need.values()))} photos")
+        for f, frame in CC.read_frames(vr["video_path"], need.keys(), "photos"):
+            if frame is None:
+                continue
+            for r in need[f]:
+                an = animals[r["id"]]
+                CC.imwrite_jpg(co.dir / r["image"], frame[an["y"]:an["y"] + an["h"], an["x"]:an["x"] + an["w"]], 90)
+
+
+# =========================================================================================
+# score
 # =========================================================================================
 def _canvas(img, header):
-    disp = cv2.resize(img, None, fx=2.4, fy=2.4, interpolation=cv2.INTER_LINEAR)
-    if disp.shape[0] > 620:
-        s = 620 / disp.shape[0]
-        disp = cv2.resize(disp, None, fx=s, fy=s)
-    W = max(820, disp.shape[1] + 20)
+    s = min(640 / img.shape[0], 900 / img.shape[1], 3.0)
+    disp = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_LINEAR)
+    W = max(900, disp.shape[1] + 20)
     canvas = np.full((disp.shape[0] + 110, W, 3), 25, np.uint8)
     x0 = (W - disp.shape[1]) // 2
     canvas[110:110 + disp.shape[0], x0:x0 + disp.shape[1]] = disp
@@ -90,33 +176,28 @@ def _canvas(img, header):
     return canvas
 
 
-def cmd_label(prj, a):
+def cmd_score(prj, a):
     co = Coil(prj)
-    rows = co.labels()
-    done = {r["sample_id"] for r in rows}
-    cand = [r for r in prj.labels() if r["label"] in COILED and r["sample_id"] not in done]
-    if not cand:
-        sys.exit("No photo labelled Curling / Intermediate left: label postures first "
-                 "(curl_classifier_claude.py label).")
-    if a.uncertain:
-        if not co.model_f.exists():
-            sys.exit("--uncertain needs a trained model (train first).")
-        p = _pool_probabilities(prj, co, cand)
-        cand = sorted(cand, key=lambda r: abs(p[r["sample_id"]] - 0.5))
+    cps = make_checkpoints(prj, co, a.every)
+    extract_photos(prj, co, cps)
+    sc = co.scores()
+    todo = [r for r in cps if r["cp_id"] not in sc and (co.dir / r["image"]).exists()]
+    if a.order == "time":
+        todo.sort(key=lambda r: (r["id"], r["datetime"]))
     else:
-        random.Random(a.seed).shuffle(cand)
-    todo = cand[:a.n]
-    win = "COIL DIRECTION | 1 clockwise   2 counterclockwise   3 unclear"
-    print(f"{len(todo)} photos to label ({len(cand)} coiled photos not labelled yet). ESC to stop.")
+        random.Random(a.seed).shuffle(todo)
+    print(f"\n{len(cps)} checkpoints, {len(sc)} already scored, {len(todo)} to score. ESC to stop "
+          "(run 'score' again to continue).")
+    win = "COIL DIRECTION"
     hist, i = [], 0
-    cv2.namedWindow(win)
+    if todo:
+        cv2.namedWindow(win)
     while i < len(todo):
         r = todo[i]
-        img = CC.imread(prj.dir / r["image"])
-        header = [f"{r['id']}  |  {r['datetime']}  |  photo {i + 1} / {len(todo)}  ({len(rows)} labels)",
+        header = [f"{r['id']}  |  {r['datetime']}  |  {i + 1} / {len(todo)}   ({len(sc)} / {len(cps)} scored)",
                   "follow the body from the HEAD (centre) to the TAIL (outside): it turns ...",
-                  "1 / R = clockwise    2 / L = counterclockwise    3 = unclear    SPACE skip   B undo   ESC quit"]
-        cv2.imshow(win, _canvas(img, header))
+                  "1/R clockwise   2/L counterclockwise   3 unclear   4 not coiled   SPACE skip   B back   ESC quit"]
+        cv2.imshow(win, _canvas(CC.imread(co.dir / r["image"]), header))
         key = cv2.waitKeyEx(0)
         if key < 0 or cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
             break
@@ -126,283 +207,167 @@ def cmd_label(prj, a):
         if c in (ord("b"), ord("B")):
             if hist:
                 i = hist.pop()
-                rows = [x for x in rows if x["sample_id"] != todo[i]["sample_id"]]
-                co.save(rows)
+                sc.pop(todo[i]["cp_id"], None)
+                co.save_scores(sc)
             continue
         if c == 32:
             i += 1
             continue
-        lb = {ord("1"): CW, ord("r"): CW, ord("R"): CW, ord("2"): CCW, ord("l"): CCW, ord("L"): CCW,
-              ord("3"): UNCLEAR}.get(c)
+        lb = KEYS.get(c)
         if lb is None:
             continue
-        rows.append(dict(sample_id=r["sample_id"], id=r["id"], video_key=r["video_key"], time_s=r["time_s"],
-                         datetime=r["datetime"], label=lb, labeled_at=CC.now(), image=r["image"]))
-        co.save(rows)
+        sc[r["cp_id"]] = dict(cp_id=r["cp_id"], label=lb, scored_at=CC.now())
+        co.save_scores(sc)
         hist.append(i)
         i += 1
     cv2.destroyAllWindows()
-    print(pd.Series([r["label"] for r in co.labels()]).value_counts().to_string())
-
-
-# =========================================================================================
-# features, model
-# =========================================================================================
-def feats(enc, images, batch=32):
-    """Features of the images and of their mirror images."""
-    X, Xm = [], []
-    for i in range(0, len(images), batch):
-        ch = images[i:i + batch]
-        X.append(enc(ch))
-        Xm.append(enc([cv2.flip(im, 1) for im in ch]))
-    return np.concatenate(X), np.concatenate(Xm)
-
-
-def fit(X, Xm, y):
-    return CC.make_classifier().fit(np.r_[X, Xm], np.r_[y, [OPPOSITE[v] for v in y]])
-
-
-def p_cw(clf, X, Xm):
-    i = list(clf.classes_).index(CW)
-    return (clf.predict_proba(X)[:, i] + 1 - clf.predict_proba(Xm)[:, i]) / 2
-
-
-def decide(p, th=THRESHOLD):
-    return np.where(p >= th, CW, np.where(p <= 1 - th, CCW, UNCLEAR))
-
-
-def _pool_probabilities(prj, co, rows):
-    import joblib
-    m = joblib.load(co.model_f)
-    enc = CC.Encoder()
-    X, Xm = feats(enc, [CC.imread(prj.dir / r["image"]) for r in rows])
-    return dict(zip([r["sample_id"] for r in rows], p_cw(m["classifier"], X, Xm)))
-
-
-def cmd_train(prj, a):
-    import joblib
-    from sklearn.model_selection import GroupKFold
-    co = Coil(prj)
-    rows = [r for r in co.labels() if r["label"] in (CW, CCW)]
-    y = np.array([r["label"] for r in rows])
-    print(f"Labels: {pd.Series(y).value_counts().to_dict()} (+ as many mirrored photos, opposite label)")
-    if len(y) < 10 or len(set(y)) < 1:
-        sys.exit("Label at least 10 coiled photos first.")
-    enc = CC.Encoder(a.device)
-    X, Xm = feats(enc, [CC.imread(prj.dir / r["image"]) for r in rows])
-    block = prj.s("cv_block_s")
-    groups = np.array([f"{r['video_key']}_{int(float(r['time_s']) // block)}" for r in rows])
-    k = int(min(5, len(set(groups))))
-    p = np.full(len(y), np.nan)
-    if k >= 2:
-        for tr, te in GroupKFold(n_splits=k).split(X, y, groups):
-            p[te] = p_cw(fit(X[tr], Xm[tr], y[tr]), X[te], Xm[te])
-    pred = decide(p)
-    sure = pred != UNCLEAR
-    head = [f"Coil direction training report  {CC.now()}", f"labelled photos: {len(y)} "
-            f"{pd.Series(y).value_counts().to_dict()} (+ mirrored copies, opposite label)", f"encoder: {enc.id}", ""]
-    if k >= 2:
-        acc = float((np.where(p >= 0.5, CW, CCW) == y).mean())
-        acc_sure = float((pred[sure] == y[sure]).mean()) if sure.any() else float("nan")
-        lines = head + [
-            f"Cross-validation ({k}-fold, held-out {block / 60:g}-min blocks):",
-            f"  accuracy, every photo (p >= 0.5): {acc:.3f}",
-            f"  accuracy of the photos kept (p >= {THRESHOLD} or <= {1 - THRESHOLD:.1f}): {acc_sure:.3f}, "
-            f"kept {sure.mean():.0%}",
-            "  -> if the accuracy is not well above 0.5, the image description does not capture the direction:",
-            "     do not use the predictions.", "",
-            pd.crosstab(pd.Series(y, name="manual"), pd.Series(pred, name="predicted")).to_string()]
-    else:
-        acc = None
-        lines = head + [f"Cross-validation not possible: the labels come from a single {block / 60:g}-min block.",
-                        "Label photos from more of the recording (sample more videos / hours)."]
-    clf = fit(X, Xm, y)
-    co.model_f.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(dict(classifier=clf, encoder_id=enc.id, n_train=len(y), cv_accuracy=acc, trained=CC.now(),
-                     animals=prj.cfg["animals"]), co.model_f)
-    wrong = [j for j in range(len(y)) if sure[j] and pred[j] != y[j]]
-    CC.montage([CC.imread(prj.dir / rows[j]["image"]) for j in wrong[:64]],
-               [f"{rows[j]['id']} M:{y[j][:5]}" for j in wrong[:64]], co.dir / "qc" / "cv_errors.jpg",
-               title=f"Cross-validation errors ({len(wrong)}), M = manual label")
-    txt = "\n".join(lines)
-    CC.atomic_write(co.dir / "model" / "training_report.txt", txt)
-    print("\n" + txt + f"\nModel saved: {co.model_f}")
-
-
-# =========================================================================================
-# predict
-# =========================================================================================
-def cmd_predict(prj, a):
-    import joblib
-    co = Coil(prj)
-    if not co.model_f.exists():
-        sys.exit("No direction model: label and train first.")
-    m = joblib.load(co.model_f)
-    if m["animals"] != prj.cfg["animals"]:
-        sys.exit("The direction model was trained with other chambers: train again.")
-    vids = prj.videos()
-    keys = [CC.video_key(v) for v in CC.expand_videos(a.video)] if a.video else \
-        [p.stem for p in sorted(prj.parts_dir.glob("*.csv"))]
-    enc = CC.Encoder(a.device)
-    animals = {an["id"]: an for an in prj.cfg["animals"]}
-    side, q = prj.s("image_max_side"), prj.s("jpeg_quality")
-    for key in keys:
-        part = prj.parts_dir / f"{key}.csv"
-        out = co.parts / f"{key}.csv"
-        if not part.exists():
-            print(f"{key}: no posture predictions (run curl_classifier_claude.py predict first) - skipped")
-            continue
-        if out.exists() and not a.overwrite and out.stat().st_mtime > part.stat().st_mtime \
-                and out.stat().st_mtime > co.model_f.stat().st_mtime:
-            print(f"{key}: already scored (use --overwrite to rescore)")
-            continue
-        vr = vids.get(key)
-        if vr is None or not Path(vr["video_path"]).exists():
-            print(f"{key}: video not found - skipped")
-            continue
-        post = pd.read_csv(part, dtype=str, keep_default_na=False)
-        post = post[post["label"].isin(COILED)]
-        print(f"\n{vr['video_name']}: {len(post)} coiled animal x intervals to score")
-        need = {}
-        for r in post.itertuples():
-            need.setdefault(int(r.frame), []).append(r)
-        rows, imgs = [], []
-        for f, frame in CC.read_frames(vr["video_path"], need.keys(), "direction"):
-            for r in need[f]:
-                if frame is None:
-                    continue
-                an = animals[r.id]
-                imgs.append(CC.reduce_crop(frame[an["y"]:an["y"] + an["h"], an["x"]:an["x"] + an["w"]], side, q))
-                rows.append(dict(id=r.id, video_name=r.video_name, video_key=key, interval=r.interval,
-                                 frame=f, start_datetime=r.start_datetime, end_datetime=r.end_datetime,
-                                 sample_datetime=r.sample_datetime, posture=r.label))
-            if len(imgs) >= 256:
-                _flush(m, enc, rows, imgs, out)
-        _flush(m, enc, rows, imgs, out)
+    left = sum(r["cp_id"] not in sc for r in cps)
+    print(pd.Series([v["label"] for v in sc.values()], dtype=str).value_counts().to_string())
+    if left:
+        print(f"\n{left} checkpoints left to score. The report is made with what is scored "
+              f"(time of unscored episodes = '{NOT_SCORED}').")
     cmd_report(prj, a)
-
-
-_written = set()
-
-
-def _flush(m, enc, rows, imgs, out):
-    if not rows:
-        return
-    X, Xm = feats(enc, imgs)
-    p = p_cw(m["classifier"], X, Xm)
-    for r, v, d in zip(rows, p, decide(p)):
-        r["p_clockwise"], r["direction"] = round(float(v), 4), d
-    df = pd.DataFrame(rows)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    first = out not in _written
-    df.to_csv(out, mode="w" if first else "a", header=first, index=False)
-    _written.add(out)
-    rows.clear()
-    imgs.clear()
 
 
 # =========================================================================================
 # report
 # =========================================================================================
-def episodes(g, interval):
-    """Coiling episodes of one animal: consecutive coiled intervals without a gap, from the posture
-    predictions (g = all intervals of the animal, sorted) joined with the directions."""
-    t0 = pd.to_datetime(g["start_datetime"])
-    t1 = pd.to_datetime(g["end_datetime"])
-    coiled = g["label"].isin(COILED).to_numpy()
-    gap = np.r_[True, (t0.to_numpy()[1:] - t1.to_numpy()[:-1]) / np.timedelta64(1, "s") > 1.5 * interval]
-    out, i, n = [], 0, len(g)
-    while i < n:
-        if not coiled[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and coiled[j + 1] and not gap[j + 1]:
-            j += 1
-        d = g["direction"].iloc[i:j + 1]
-        ncw, nccw = int((d == CW).sum()), int((d == CCW).sum())
-        out.append(dict(id=g["id"].iloc[i], start=t0.iloc[i], end=t1.iloc[j],
-                        duration_min=round((t1.iloc[j] - t0.iloc[i]).total_seconds() / 60, 2),
-                        n_intervals=j - i + 1, n_clockwise=ncw, n_counterclockwise=nccw,
-                        n_unclear=j - i + 1 - ncw - nccw,
-                        direction=CW if ncw > nccw else CCW if nccw > ncw else UNCLEAR,
-                        changes_inside=int(((d[d.isin([CW, CCW])] != d[d.isin([CW, CCW])].shift())
-                                            .iloc[1:]).sum()) if (ncw + nccw) > 1 else 0,
-                        video_name=g["video_name"].iloc[i]))
-        i = j + 1
-    return pd.DataFrame(out)
-
-
 def is_day(t, day):
     a, b = [int(x[:2]) * 60 + int(x[3:5]) for x in day.split("-")]
     m = t.dt.hour * 60 + t.dt.minute
     return (m >= a) & (m < b)
 
 
+def directions(prj, co):
+    """Every posture interval with its direction ('' if not coiled)."""
+    p = add_episodes(postures(prj), prj.s("interval_s"))
+    cps = pd.DataFrame(co.checkpoints(), columns=CP_FIELDS)
+    sc = co.scores()
+    cps["label"] = cps["cp_id"].map(lambda c: sc.get(c, {}).get("label", ""))
+    cps = cps[cps["label"] != ""]
+    cps["interval"] = cps["interval"].astype(int)
+    lab = cps.set_index(["video_key", "id", "interval"])["label"]
+    d = np.full(len(p), "", dtype=object)
+    for e, g in p[p["episode"] != ""].groupby("episode", sort=False):
+        idx = g.index.to_numpy()
+        keys = list(zip(g["video_key"], g["id"], g["interval"]))
+        known = [lab.get(k, "") for k in keys]
+        first = next((x for x in known if x), NOT_SCORED)
+        cur = first
+        for j, x in zip(idx, known):
+            cur = x or cur
+            d[j] = cur
+    p["direction"] = d
+    p.loc[p["direction"] == NOT_COILED, "direction"] = ""       # posture error: not coiled time
+    return p
+
+
+def episodes_table(g):
+    out = []
+    for e, x in g[g["episode"] != ""].groupby("episode", sort=False):
+        x = x[x["direction"] != ""]
+        if x.empty:
+            continue
+        t = x.groupby("direction")["dur"].sum()
+        cw, ccw = t.get(CW, 0.0), t.get(CCW, 0.0)
+        d = x["direction"][x["direction"].isin([CW, CCW])]
+        out.append(dict(id=x["id"].iloc[0], episode=e, video_name=x["video_name"].iloc[0],
+                        start=x["tstart"].iloc[0], end=x["end_datetime"].iloc[-1],
+                        duration_min=round(x["dur"].sum() / 60, 2),
+                        clockwise_min=round(cw / 60, 2), counterclockwise_min=round(ccw / 60, 2),
+                        unclear_min=round(t.get(UNCLEAR, 0.0) / 60, 2),
+                        not_scored_min=round(t.get(NOT_SCORED, 0.0) / 60, 2),
+                        direction=CW if cw > ccw else CCW if ccw > cw else UNCLEAR,
+                        changes_inside=int((d != d.shift()).iloc[1:].sum()) if len(d) > 1 else 0))
+    return pd.DataFrame(out, columns=["id", "episode", "video_name", "start", "end", "duration_min",
+                                      "clockwise_min", "counterclockwise_min", "unclear_min",
+                                      "not_scored_min", "direction", "changes_inside"])
+
+
+def hours(g):
+    t = g.groupby("direction")["dur"].sum() / 3600
+    return {k: round(float(t.get(v, 0.0)), 3) for k, v in
+            [("clockwise_h", CW), ("counterclockwise_h", CCW), ("unclear_h", UNCLEAR), ("not_scored_h", NOT_SCORED)]}
+
+
+def pct_cw(h):
+    s = h["clockwise_h"] + h["counterclockwise_h"]
+    return round(100 * h["clockwise_h"] / s, 1) if s > 0 else np.nan
+
+
 def cmd_report(prj, a=None):
-    from scipy.stats import binomtest
+    from scipy.stats import binomtest, fisher_exact
     co = Coil(prj)
-    parts = sorted(co.parts.glob("*.csv"))
-    if not parts:
-        print("No direction predictions yet.")
+    if not co.checkpoints() or not co.scores():
+        print("Nothing scored yet: run 'score' first.")
         return
-    dirs = pd.concat([pd.read_csv(p) for p in parts], ignore_index=True)
-    post = pd.concat([pd.read_csv(prj.parts_dir / p.name, dtype=str, keep_default_na=False) for p in parts
-                      if (prj.parts_dir / p.name).exists()], ignore_index=True)
-    post = post[post["label"] != ""]
-    post["interval"] = post["interval"].astype(int)
-    full = post.merge(dirs[["id", "video_key", "interval", "p_clockwise", "direction"]],
-                      on=["id", "video_key", "interval"], how="left")
-    full["direction"] = full["direction"].where(full["label"].isin(COILED), "")
-    full["direction"] = full["direction"].fillna(UNCLEAR)
-    full["_t"] = pd.to_datetime(full["start_datetime"])
-    full["dur"] = (pd.to_datetime(full["end_datetime"]) - full["_t"]).dt.total_seconds()
-    full = full.sort_values(["id", "_t"]).reset_index(drop=True)
-    interval = prj.s("interval_s")
     day = getattr(a, "day", None) or "06:45-18:45"
-    out = co.dir / "predictions"
-    out.mkdir(parents=True, exist_ok=True)
-    summ, eps_all = [], []
-    for aid, g in full.groupby("id", sort=False):
+    p = directions(prj, co)
+    p["phase"] = np.where(is_day(p["tstart"], day), "day", "night")
+    res = co.dir / "results"
+    res.mkdir(parents=True, exist_ok=True)
+    eps = []
+    for aid, g in p.groupby("id", sort=False):
         g[g["direction"] != ""][["id", "video_name", "interval", "start_datetime", "end_datetime", "label",
-                                 "direction", "p_clockwise"]].to_csv(out / f"{aid}_direction.csv", index=False)
-        ep = episodes(g, interval)
-        ep.to_csv(out / f"{aid}_episodes.csv", index=False)
-        eps_all.append(ep)
-        for vname, gv in list(g.groupby("video_name", sort=False)) + [("ALL", g)]:
-            c = gv[gv["direction"].isin([CW, CCW])]
-            e = ep if vname == "ALL" else ep[ep["video_name"] == vname]
-            e2 = e[e["direction"].isin([CW, CCW])]
-            ncw = int((e2["direction"] == CW).sum())
-            summ.append(dict(id=aid, video_name=vname, coiled_h=round(gv.loc[gv["direction"] != "", "dur"].sum() / 3600, 3),
-                             pct_time_clockwise=round(100 * c.loc[c["direction"] == CW, "dur"].sum() / c["dur"].sum(), 1)
-                             if len(c) else np.nan,
-                             pct_unclear=round(100 * (gv["direction"] == UNCLEAR).sum() / max(1, (gv["direction"] != "").sum()), 1),
-                             n_episodes=len(e), n_episodes_clockwise=ncw, n_episodes_counterclockwise=len(e2) - ncw,
-                             p_preference_episodes=round(binomtest(ncw, len(e2), 0.5).pvalue, 4) if len(e2) else np.nan,
-                             n_episodes_with_change=int((e["changes_inside"] > 0).sum()) if len(e) else 0))
-    summ = pd.DataFrame(summ)
+                                 "episode", "direction", "phase"]].to_csv(res / f"{aid}_intervals.csv", index=False)
+        e = episodes_table(g)
+        e.to_csv(res / f"{aid}_episodes.csv", index=False)
+        eps.append(e)
+    eps = pd.concat(eps, ignore_index=True)
+    eps["phase"] = np.where(is_day(pd.to_datetime(eps["start"]), day), "day", "night") if len(eps) else []
+    ids = [i for i in prj.ids if i in set(p["id"])]
+
+    summ, dn = [], []
+    for aid in ids + ["ALL"]:
+        g = p if aid == "ALL" else p[p["id"] == aid]
+        e = eps if aid == "ALL" else eps[eps["id"] == aid]
+        e2 = e[e["direction"].isin([CW, CCW])]
+        ncw = int((e2["direction"] == CW).sum())
+        h = hours(g)
+        summ.append(dict(id=aid, recorded_h=round(g["dur"].sum() / 3600, 2), **h,
+                         pct_coiled_time_clockwise=pct_cw(h), n_episodes=len(e), n_episodes_clockwise=ncw,
+                         n_episodes_counterclockwise=len(e2) - ncw,
+                         p_preference_episodes=round(binomtest(ncw, len(e2), 0.5).pvalue, 4) if len(e2) else np.nan,
+                         n_episodes_with_change=int((e["changes_inside"] > 0).sum())))
+        tab = []
+        for ph in ("day", "night"):
+            gp, ep = g[g["phase"] == ph], e2[e2["phase"] == ph]
+            rec = gp["dur"].sum() / 3600
+            h = hours(gp)
+            ncw_p = int((ep["direction"] == CW).sum())
+            tab.append([ncw_p, len(ep) - ncw_p])
+            dn.append(dict(id=aid, phase=ph, recorded_h=round(rec, 2), **h,
+                           pct_recorded_time_clockwise=round(100 * h["clockwise_h"] / rec, 1) if rec else np.nan,
+                           pct_recorded_time_counterclockwise=round(100 * h["counterclockwise_h"] / rec, 1) if rec else np.nan,
+                           pct_coiled_time_clockwise=pct_cw(h),
+                           n_episodes_clockwise=ncw_p, n_episodes_counterclockwise=len(ep) - ncw_p))
+        ok = all(sum(r) > 0 for r in tab)
+        dn[-1]["p_day_vs_night_episodes"] = dn[-2]["p_day_vs_night_episodes"] = \
+            round(fisher_exact(tab)[1], 4) if ok else np.nan
+    summ, dn = pd.DataFrame(summ), pd.DataFrame(dn)
     summ.to_csv(co.dir / "summary.csv", index=False)
-    c = full[full["direction"].isin([CW, CCW])].copy()
-    c["hour"] = c["_t"].dt.floor("h")
-    c["cw_s"] = c["dur"] * (c["direction"] == CW)
-    hourly = c.groupby(["id", "hour"]).agg(coiled_min=("dur", lambda v: round(v.sum() / 60, 1)),
-                                           cw_s=("cw_s", "sum"), tot=("dur", "sum")).reset_index()
-    hourly["pct_clockwise"] = (100 * hourly.cw_s / hourly.tot).round(1)
-    hourly.drop(columns=["cw_s", "tot"]).to_csv(co.dir / "hourly.csv", index=False)
-    c["phase"] = np.where(is_day(c["_t"], day), "day", "night")
-    dn = c.groupby(["id", "phase"]).apply(lambda v: pd.Series(dict(
-        coiled_h=round(v.dur.sum() / 3600, 2), pct_time_clockwise=round(100 * v.cw_s.sum() / v.dur.sum(), 1))),
-        include_groups=False).reset_index()
     dn.to_csv(co.dir / "day_night.csv", index=False)
-    plots(prj, co, full, hourly, day)
-    pd.set_option("display.width", 200)
-    print("\n" + summ[summ.video_name == "ALL"].to_string(index=False))
-    print(f"\nDay ({day}) vs night, % of coiled time clockwise:\n" + dn.to_string(index=False))
-    print(f"\nResults in {co.dir}: summary.csv, hourly.csv, day_night.csv, predictions/, plots/")
+
+    c = p[p["direction"].isin([CW, CCW])].copy()
+    c["hour"] = c["tstart"].dt.floor("h")
+    c["cw_s"] = c["dur"] * (c["direction"] == CW)
+    hourly = c.groupby(["id", "hour"]).agg(cw_s=("cw_s", "sum"), tot=("dur", "sum")).reset_index()
+    hourly["coiled_min"] = (hourly.tot / 60).round(1)
+    hourly["pct_clockwise"] = (100 * hourly.cw_s / hourly.tot).round(1)
+    hourly = hourly.drop(columns=["cw_s", "tot"])
+    hourly.to_csv(co.dir / "hourly.csv", index=False)
+    plots(co, p, dn, hourly, ids, day)
+
+    pd.set_option("display.width", 220)
+    pd.set_option("display.max_columns", 30)
+    print("\n" + summ.to_string(index=False))
+    print(f"\nDay ({day}) vs night:\n" + dn[["id", "phase", "recorded_h", "clockwise_h", "counterclockwise_h",
+                                           "unclear_h", "not_scored_h", "pct_coiled_time_clockwise",
+                                           "p_day_vs_night_episodes"]].to_string(index=False))
+    print(f"\nResults in {co.dir}: summary.csv, day_night.csv, hourly.csv, results/, plots/")
 
 
-def plots(prj, co, full, hourly, day):
+def plots(co, p, dn, hourly, ids, day):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.dates as mdates
@@ -410,9 +375,39 @@ def plots(prj, co, full, hourly, day):
     from matplotlib.patches import Patch
     d = co.dir / "plots"
     d.mkdir(parents=True, exist_ok=True)
-    ids = [i for i in prj.ids if i in set(full["id"])]
     a0, a1 = day.split("-")
+    parts = [(CW, "clockwise_h"), (CCW, "counterclockwise_h"), (UNCLEAR, "unclear_h"), (NOT_SCORED, "not_scored_h")]
 
+    # ---- 1. time spent coiled in each direction, day vs night
+    panels = ["ALL"] + ids
+    fig, axs = plt.subplots(1, len(panels), figsize=(2.3 * len(panels) + 1, 4.2), sharey=True, squeeze=False)
+    for ax, aid in zip(axs[0], panels):
+        g = dn[dn["id"] == aid].set_index("phase").reindex(["day", "night"])
+        bottom = np.zeros(2)
+        for lab, col in parts:
+            v = (100 * g[col] / g["recorded_h"]).fillna(0).to_numpy()
+            ax.bar([0, 1], v, 0.6, bottom=bottom, color=COLORS[lab])
+            bottom += v
+        for x, ph in enumerate(["day", "night"]):
+            r = g.loc[ph]
+            if r["recorded_h"] > 0:
+                ax.text(x, bottom[x] + 1, f"{r['clockwise_h']:.1f} h\n{r['counterclockwise_h']:.1f} h",
+                        ha="center", va="bottom", fontsize=7)
+        ax.set_xticks([0, 1], ["day", "night"])
+        ax.set_title("all animals" if aid == "ALL" else aid, fontsize=10)
+        ax.spines[["top", "right"]].set_visible(False)
+    axs[0, 0].set_ylabel("% of the recorded time spent coiled")
+    top = max(10.0, max(a.get_ylim()[1] for a in axs[0]))
+    axs[0, 0].set_ylim(0, top * 1.12)
+    fig.legend(handles=[Patch(color=COLORS[l], label=l) for l, _ in parts], ncol=4, loc="upper center",
+               fontsize=8)
+    fig.text(0.5, 0.01, f"day = {day}; numbers above the bars: hours coiled clockwise / counterclockwise",
+             ha="center", fontsize=8)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.9))
+    fig.savefig(d / "coil_day_night.png", dpi=130)
+    plt.close(fig)
+
+    # ---- 2. timeline
     def nights(ax, t0, t1):
         x = t0.floor("D") - pd.Timedelta(days=1)
         while x < t1:
@@ -421,12 +416,12 @@ def plots(prj, co, full, hourly, day):
             x += pd.Timedelta(days=1)
 
     fig, axs = plt.subplots(len(ids), 1, figsize=(15, 1.2 * len(ids) + 1.2), squeeze=False, sharex=True)
-    t0, t1 = full["_t"].min(), pd.to_datetime(full["end_datetime"]).max()
+    t0, t1 = p["tstart"].min(), pd.to_datetime(p["end_datetime"]).max()
     for ax, aid in zip(axs[:, 0], ids):
-        g = full[full["id"] == aid]
-        x0 = mdates.date2num(g["_t"].dt.to_pydatetime())
+        g = p[p["id"] == aid]
+        x0 = mdates.date2num(g["tstart"].dt.to_pydatetime())
         w = g["dur"].to_numpy() / 86400
-        for lab, col in [("", "#EEEEEE"), (UNCLEAR, COLORS[UNCLEAR]), (CW, COLORS[CW]), (CCW, COLORS[CCW])]:
+        for lab, col in [("", "#F2F2F2")] + [(l, COLORS[l]) for l, _ in parts]:
             m = (g["direction"] == lab).to_numpy()
             if m.any():
                 ax.broken_barh(list(zip(x0[m], w[m])), (0, 1), facecolors=col, lw=0)
@@ -437,27 +432,26 @@ def plots(prj, co, full, hourly, day):
     loc = mdates.AutoDateLocator(minticks=4, maxticks=12)
     axs[-1, 0].xaxis.set_major_locator(loc)
     axs[-1, 0].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
-    fig.legend(handles=[Patch(color=COLORS[CW], label="coiled clockwise"),
-                        Patch(color=COLORS[CCW], label="coiled counterclockwise"),
-                        Patch(color=COLORS[UNCLEAR], label="coiled, unclear"),
-                        Patch(color="#EEEEEE", label="not coiled")], ncol=4, loc="upper center")
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.legend(handles=[Patch(color=COLORS[l], label=f"coiled, {l}") for l, _ in parts]
+               + [Patch(color="#F2F2F2", label="not coiled")], ncol=5, loc="upper center", fontsize=8)
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(d / "coil_timeline.png", dpi=130)
     plt.close(fig)
 
+    # ---- 3. by hour of the day
     h = hourly.copy()
     h["hod"] = pd.to_datetime(h["hour"]).dt.hour
     fig, axs = plt.subplots(len(ids) + 1, 1, figsize=(12, 1.8 * (len(ids) + 1) + 1), sharex=True, squeeze=False)
+    a, b = [int(x[:2]) + int(x[3:5]) / 60 for x in (a0, a1)]
     for ax, aid in zip(axs[:, 0], ["all animals"] + ids):
         g = h if aid == "all animals" else h[h["id"] == aid]
         cw = (g.pct_clockwise * g.coiled_min).groupby(g.hod).sum()
         tot = g.coiled_min.groupby(g.hod).sum()
         pct = (cw / tot).reindex(range(24))
-        a, b = [int(x[:2]) + int(x[3:5]) / 60 for x in (a0, a1)]
         ax.axvspan(0, a, color="0.15", alpha=0.08, lw=0)
         ax.axvspan(b, 24, color="0.15", alpha=0.08, lw=0)
         ax.bar(pct.index + 0.5, pct.fillna(0), 0.8, color=COLORS[CW])
-        ax.bar(pct.index + 0.5, (100 - pct).fillna(0), 0.8, bottom=pct.fillna(0), color=COLORS[CCW])
+        ax.bar(pct.index + 0.5, (100 - pct).where(pct.notna(), 0), 0.8, bottom=pct.fillna(0), color=COLORS[CCW])
         ax.axhline(50, color="k", lw=0.6, ls=":")
         ax.set_ylim(0, 100)
         ax.set_ylabel(f"{aid}\n% clockwise", fontsize=9)
@@ -475,23 +469,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", default=str(CC.DEFAULT_PROJECT), help="curl_classifier_claude project folder")
     sp = p.add_subparsers(dest="cmd", required=True)
-    s = sp.add_parser("label")
-    s.add_argument("--n", type=int, default=100)
-    s.add_argument("--uncertain", action="store_true")
+    s = sp.add_parser("score", help="score the direction of the coiling episodes by hand")
+    s.add_argument("--every", type=float, default=10, help="minutes between checkpoints inside an episode")
+    s.add_argument("--order", choices=["random", "time"], default="random")
     s.add_argument("--seed", type=int, default=1)
-    s = sp.add_parser("train")
-    s.add_argument("--device", default="auto")
-    s = sp.add_parser("predict")
-    s.add_argument("--video", nargs="+")
-    s.add_argument("--device", default="auto")
-    s.add_argument("--overwrite", action="store_true")
     s.add_argument("--day", default="06:45-18:45", help="lights on, HH:MM-HH:MM")
-    s = sp.add_parser("report")
+    s = sp.add_parser("report", help="tables and plots from the scores")
     s.add_argument("--day", default="06:45-18:45", help="lights on, HH:MM-HH:MM")
     a = p.parse_args()
     prj = CC.Project(a.project).require()
     print(f"=== coil_direction_claude | {a.cmd} | project: {prj.dir}")
-    {"label": cmd_label, "train": cmd_train, "predict": cmd_predict, "report": cmd_report}[a.cmd](prj, a)
+    {"score": cmd_score, "report": cmd_report}[a.cmd](prj, a)
 
 
 if __name__ == "__main__":

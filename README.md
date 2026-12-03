@@ -327,10 +327,12 @@ used), `qc/predictions_<direction>.jpg`.
 *Outputs:* `7_states/coil_direction/`: `coil_direction.csv`, `coil_stats.csv`, the two figures,
 `labels.csv`, `model/`, `predictions.csv`.
 
-*On other videos (no stimulus):* `src/coil_direction_claude.py` measures the same coil direction
-on any video scored with `src/curl_classifier_claude.py` (posture every 10 s), with coiling
-episodes, % clockwise per hour and day vs night. Usage and method at the top of the file:
-`python src/coil_direction_claude.py --project <curl project folder> label | train | predict | report`.
+*On other videos (no stimulus):* `src/coil_direction_claude.py` measures the coil direction on
+any video scored with `src/curl_classifier_claude.py` (posture every 10 s). The direction is scored
+**by hand**, once per coiling episode and then every 10 min while it lasts; the script gives the time
+spent coiled in each direction by day and by night (`plots/coil_day_night.png`), with a timeline,
+% clockwise per hour and tests counted on episodes. Usage and method at the top of the file:
+`python src/coil_direction_claude.py --project <curl project folder> score`, then `report`.
 
 ### 8. Final folder (`step8_final_folder.py`)
 
