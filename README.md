@@ -327,6 +327,11 @@ used), `qc/predictions_<direction>.jpg`.
 *Outputs:* `7_states/coil_direction/`: `coil_direction.csv`, `coil_stats.csv`, the two figures,
 `labels.csv`, `model/`, `predictions.csv`.
 
+*On other videos (no stimulus):* `src/coil_direction_claude.py` measures the same coil direction
+on any video scored with `src/curl_classifier_claude.py` (posture every 10 s), with coiling
+episodes, % clockwise per hour and day vs night. Usage and method at the top of the file:
+`python src/coil_direction_claude.py --project <curl project folder> label | train | predict | report`.
+
 ### 8. Final folder (`step8_final_folder.py`)
 
 This step measures nothing new. It gathers every step in `results/final/`, which has its own
