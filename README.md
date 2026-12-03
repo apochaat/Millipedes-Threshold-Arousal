@@ -9,7 +9,7 @@ delivered together with an LED that is visible in the video. The pipeline:
 3. classifies each stimulus as response / no response, by day and by night, against a sham-stimulus
    control;
 4. describes the state of each animal (moving, or still and curled / intermediate / non curled,
-   posture scored by an image classifier trained on hand labels; direction of coiling);
+   posture scored by an image classifier trained on hand labels; direction of coiling, scored by hand);
 5. assembles a final folder with every step, the results and an Excel sheet for manual scoring.
 
 ## Pipeline
@@ -292,22 +292,23 @@ night, and over the whole recording; all tables also in `states.xlsx`; `posture_
 **6. Coil direction** (`coil_direction.py`). Do the coiled animals prefer coiling clockwise or
 counterclockwise, and does it change with the time of day? Definition, seen from above as in the
 video: follow the body **from the head (centre of the coil) to the tail (outside)**; it turns
-clockwise or counterclockwise on the screen. Only animals classified curled or intermediate are
-scored.
+clockwise or counterclockwise on the screen.
 
-A purely geometric measure (the outer radius of the coil jumps at the end of the outer turn) was
-tried and rejected: the animals are often cut by the ROI edge or touch a leaf, and the outline then
-no longer follows the spiral. The direction is therefore learnt from hand labels, like the posture,
-with one addition: **a mirrored image has the opposite direction**. So every hand label also gives a
-mirrored training example with the opposite label, and the prediction averages p(clockwise | image)
-and p(counterclockwise | mirrored image), which makes it exactly symmetric (no built-in preference
-for one direction). Cross-validation holds out all crops of a stimulus together; a prediction with
-p between 0.3 and 0.7 is `unclear`.
+The direction is **scored by hand**, once per stimulus × animal: the crop at -1 s, when the animal is
+still and curled or intermediate (`before_state` of `states.csv`). Keys 1 clockwise, 2
+counterclockwise, 3 unclear, 4 not coiled (posture error: the observation is dropped). Labels made
+earlier at other times before the stimulus (same stimulus and animal) are reused: the one closest to
+-1 s.
+
+Two automatic methods were tried and dropped. A geometric measure (the outer radius of the coil
+jumps at the end of the outer turn) failed because the animals are often cut by the ROI edge or touch
+a leaf. An image classifier (posture features + logistic regression, trained on 287 hand labels
+with mirrored copies) was right when it decided (98 %), but it decided for only 18 % of the
+counterclockwise coils against 34 % of the clockwise ones: its % clockwise was strongly biased (roi2:
+17 counterclockwise stimuli by hand, none predicted).
 
 ```bash
-python src/coil_direction.py label --n 100     # keys 1 clockwise, 2 counterclockwise, 3 unclear
-python src/coil_direction.py train             # cross-validated accuracy
-python src/coil_direction.py predict
+python src/coil_direction.py label      # every observation not scored yet (resumable)
 python src/coil_direction.py analyse
 ```
 
@@ -318,14 +319,11 @@ Analysis (one observation per stimulus × animal, at -1 s, animal still and coil
   observations with the same direction): exact binomial test of the bouts' directions against 50 %;
   `n_switches` = number of direction changes;
 - day vs night: % clockwise per day / night cycle, exact sign-flip test as above;
-- figures: `coil_timeline.png` (direction of each animal at every stimulus over the recording) and
-  `coil_by_hour.png` (% clockwise by hour of the day).
+- figures: `coil_timeline.png` (direction of each animal at every stimulus over the recording;
+  yellow crosses = coiled but not scored yet) and `coil_by_hour.png` (% clockwise by hour of the day).
 
-*Check:* `coil_direction/model/training_report.txt` (if the cross-validated accuracy is not well
-above 50 %, the image descriptions do not capture the direction and the predictions must not be
-used), `qc/predictions_<direction>.jpg`.
 *Outputs:* `7_states/coil_direction/`: `coil_direction.csv`, `coil_stats.csv`, the two figures,
-`labels.csv`, `model/`, `predictions.csv`.
+`labels.csv`, `photos/`.
 
 *On other videos (no stimulus):* `src/coil_direction_claude.py` measures the coil direction on
 any video scored with `src/curl_classifier_claude.py` (posture every 10 s). The direction is scored
